@@ -1,0 +1,13 @@
+// Copy this file to config.h and fill in your own values.
+// config.h is gitignored so real WiFi credentials never get committed.
+#pragma once
+
+#define WIFI_SSID "your-wifi-name"
+#define WIFI_PASSWORD "your-wifi-password"
+
+// Device shows up at http://<HOSTNAME>.local/weight on the LAN (mDNS).
+#define HOSTNAME "smartscale01"
+
+// HX711 wiring (adjust to whichever GPIOs you actually wire it to).
+#define HX711_DOUT_PIN 16
+#define HX711_SCK_PIN 4

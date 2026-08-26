@@ -1,0 +1,29 @@
+# Secrets
+.env
+
+# Raw datasets & external data -- large, not source, reproducible/re-downloadable
+/Dataset/
+/Dataset-20260819T135753Z-1-001.zip
+/external_datasets/
+
+# Runtime cache: frame logs, TLS dev certs/keys, usage & settings DBs,
+# training crop cache, retrain logs -- all regenerated at runtime, not source.
+# (Trained model checkpoints are NOT here on purpose -- ml/checkpoints/ is tracked.)
+ml/cache/
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+*.egg-info/
+
+# Saved browser snapshot of a published artifact -- not project source
+How An Item Resolves.htm
+How An Item Resolves_files/
+
+# Local Claude Code tool config (machine-specific permissions)
+.claude/
+
+# OS cruft
+.DS_Store
+Thumbs.db

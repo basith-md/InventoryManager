@@ -1,0 +1,761 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Smart Scanner - Live Client</title>
+<style>
+  :root { color-scheme: light dark; }
+  * { box-sizing: border-box; }
+  body {
+    font-family: -apple-system, system-ui, sans-serif;
+    max-width: 480px;
+    margin: 0 auto;
+    padding: 16px;
+    background: #111;
+    color: #eee;
+  }
+  h1 { font-size: 1.3rem; margin-bottom: 4px; }
+  h2 { font-size: 1.05rem; margin: 0 0 10px; }
+  .sub { color: #888; font-size: 0.85rem; margin-bottom: 20px; }
+  .card {
+    background: #1c1c1c;
+    border-radius: 12px;
+    padding: 16px;
+    margin-bottom: 16px;
+  }
+  label { display: block; font-size: 0.85rem; color: #aaa; margin-bottom: 6px; margin-top: 12px; }
+  label:first-child { margin-top: 0; }
+  input[type=number], input[type=text] {
+    width: 100%;
+    padding: 10px;
+    border-radius: 8px;
+    border: 1px solid #333;
+    background: #000;
+    color: #eee;
+    font-size: 1rem;
+  }
+  input[type=checkbox] { width: 16px; height: 16px; vertical-align: middle; margin-right: 6px; }
+  button {
+    width: 100%;
+    padding: 14px;
+    border: none;
+    border-radius: 10px;
+    font-size: 1rem;
+    font-weight: 600;
+    margin-top: 10px;
+    cursor: pointer;
+  }
+  button:disabled { opacity: 0.5; cursor: default; }
+  .btn-primary { background: #2d7dfc; color: white; }
+  .btn-secondary { background: #333; color: #eee; }
+  .btn-danger { background: #7a2d2d; color: #ffdada; }
+  .btn-row { display: flex; gap: 8px; }
+  .btn-row button { margin-top: 10px; }
+  #status { font-size: 0.85rem; color: #888; margin-top: 8px; min-height: 1.2em; }
+  .hidden { display: none !important; }
+
+  .toggle-group { display: flex; gap: 8px; }
+  .toggle-btn {
+    flex: 1;
+    padding: 12px;
+    border-radius: 8px;
+    border: 1px solid #333;
+    background: #000;
+    color: #999;
+    font-size: 0.95rem;
+    font-weight: 600;
+    margin-top: 0;
+  }
+  .toggle-btn.active { background: #2d7dfc; color: white; border-color: #2d7dfc; }
+
+  video#camera {
+    width: 100%;
+    border-radius: 8px;
+    background: #000;
+    display: block;
+  }
+  /* video#camera above is stale (no element with that id exists) -- this is
+     the rule that actually applies to onlineCamera/namingCamera/captureCamera. */
+  .video-wrap video {
+    width: 100%;
+    border-radius: 8px;
+    background: #000;
+    display: block;
+  }
+  .video-wrap { position: relative; }
+  .bbox-overlay { position: absolute; top: 0; left: 0; width: 100%; height: 100%; pointer-events: none; }
+  .live-dot {
+    position: absolute;
+    top: 10px;
+    right: 10px;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    background: rgba(0,0,0,0.6);
+    padding: 4px 10px;
+    border-radius: 20px;
+    font-size: 0.75rem;
+  }
+  .live-dot .dot { width: 8px; height: 8px; border-radius: 50%; background: #555; }
+  .live-dot.on .dot { background: #ff3b3b; animation: pulse 1.2s infinite; }
+  @keyframes pulse { 0%,100% { opacity: 1; } 50% { opacity: 0.3; } }
+
+  .badge {
+    display: inline-block;
+    padding: 3px 10px;
+    border-radius: 20px;
+    font-size: 0.78rem;
+    font-weight: 700;
+  }
+  .badge-count { background: #7a6a1f; color: #fff2b8; }
+  .badge-empty { background: #333; color: #888; }
+
+  .tray-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    cursor: pointer;
+  }
+  .tray-item {
+    background: #151515;
+    border-radius: 8px;
+    padding: 10px;
+    margin-top: 10px;
+  }
+  .tray-item .row1 { display: flex; justify-content: space-between; font-size: 0.9rem; }
+  .tray-item .reason { color: #999; font-size: 0.78rem; margin-top: 2px; }
+
+  .feed-item {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: 8px 0;
+    border-bottom: 1px solid #2a2a2a;
+    font-size: 0.9rem;
+  }
+  .feed-item:last-child { border-bottom: none; }
+  .feed-name { font-weight: 600; }
+  .feed-meta { color: #888; font-size: 0.78rem; }
+  .source-tag {
+    font-size: 0.7rem;
+    padding: 2px 8px;
+    border-radius: 20px;
+    background: #1f7a3f;
+    color: #b8ffcf;
+    text-transform: uppercase;
+  }
+  .source-tag.confirmed { background: #7a6a1f; color: #fff2b8; }
+  #emptyFeed, #emptyTray { color: #666; font-size: 0.85rem; text-align: center; padding: 6px 0; }
+
+  .naming-result { text-align: center; padding: 8px 0; }
+  .naming-result .name { font-size: 1.3rem; font-weight: 700; margin: 6px 0 2px; }
+  .naming-result .conf { color: #999; font-size: 0.85rem; }
+
+  .step-num {
+    display: inline-flex;
+    width: 20px; height: 20px;
+    border-radius: 50%;
+    background: #2d7dfc;
+    color: white;
+    font-size: 0.7rem;
+    font-weight: 700;
+    align-items: center;
+    justify-content: center;
+    margin-right: 8px;
+  }
+  .summary-row { display: flex; justify-content: space-between; font-size: 0.88rem; padding: 4px 0; }
+  .link-btn {
+    background: none; border: none; color: #6ea8ff; width: auto; padding: 0;
+    margin: 8px 0 0; font-size: 0.85rem; text-decoration: underline; font-weight: 400;
+  }
+</style>
+</head>
+<body>
+  <h1>Smart Inventory Scanner</h1>
+  <div class="sub">Live camera stream over WebSocket -- barcode/vision/Gemini resolution, non-blocking</div>
+
+  <!-- ===================== Mode select ===================== -->
+  <div class="card" id="screen-mode-select">
+    <h2>Choose a mode</h2>
+    <button class="btn-primary" id="pickOnline">Online Mode<br><span style="font-weight:400;font-size:0.8rem">Fast scanning, many items</span></button>
+    <button class="btn-secondary" id="pickTraining">Training Mode<br><span style="font-weight:400;font-size:0.8rem">Teach the system one new product</span></button>
+  </div>
+
+  <!-- ===================== Online: setup ===================== -->
+  <div class="card hidden" id="screen-online-setup">
+    <h2>Online Mode</h2>
+    <label>Direction</label>
+    <div class="toggle-group">
+      <button class="toggle-btn active" id="dirCheckIn" data-dir="check_in">Check In</button>
+      <button class="toggle-btn" id="dirCheckOut" data-dir="check_out">Check Out</button>
+    </div>
+    <label for="onlineStation">Station ID</label>
+    <input type="text" id="onlineStation" value="station-1">
+    <button class="btn-primary" id="startOnline">Start Scanning</button>
+    <button class="btn-secondary" id="backFromOnlineSetup">Back</button>
+  </div>
+
+  <!-- ===================== Online: live session ===================== -->
+  <div class="card hidden" id="screen-online-session">
+    <div class="video-wrap">
+      <video id="onlineCamera" autoplay playsinline muted></video>
+      <canvas class="bbox-overlay" id="onlineBboxOverlay"></canvas>
+      <div class="live-dot" id="onlineLiveDot"><span class="dot"></span><span>LIVE</span></div>
+    </div>
+    <label for="onlineWeight">Current weight (g) -- optional, stand-in for a scale reading</label>
+    <input type="number" id="onlineWeight" placeholder="e.g. 195" inputmode="decimal">
+    <div id="onlineStatus">Connecting...</div>
+    <button class="btn-danger" id="stopOnline">Stop Scanning</button>
+  </div>
+
+  <div class="card hidden" id="screen-online-results">
+    <div class="tray-header" id="trayToggle">
+      <h2 style="margin:0">Pending Tray</h2>
+      <span class="badge badge-empty" id="trayBadge">0</span>
+    </div>
+    <div id="trayList"><div id="emptyTray">Nothing waiting on you.</div></div>
+  </div>
+
+  <div class="card hidden" id="screen-online-feed">
+    <h2>Results Feed</h2>
+    <div id="feedList"><div id="emptyFeed">No items resolved yet.</div></div>
+  </div>
+
+  <!-- ===================== Training: setup ===================== -->
+  <div class="card hidden" id="screen-training-setup">
+    <h2>Training Mode</h2>
+    <label for="trainingStation">Station ID</label>
+    <input type="text" id="trainingStation" value="station-1">
+    <button class="btn-primary" id="startTraining">Start Training Session</button>
+    <button class="btn-secondary" id="backFromTrainingSetup">Back</button>
+  </div>
+
+  <!-- ===================== Training: naming phase ===================== -->
+  <div class="card hidden" id="screen-training-naming">
+    <h2><span class="step-num">1</span>Identify the product</h2>
+    <div class="video-wrap">
+      <video id="namingCamera" autoplay playsinline muted></video>
+      <canvas class="bbox-overlay" id="namingBboxOverlay"></canvas>
+      <div class="live-dot on"><span class="dot"></span><span>LIVE</span></div>
+    </div>
+    <label for="namingWeight">Weight of one unit (g) -- optional</label>
+    <input type="number" id="namingWeight" placeholder="e.g. 195" inputmode="decimal">
+    <div id="namingStatus">Show the item to the camera, then resolve.</div>
+    <button class="btn-primary" id="resolveNameBtn">Resolve Name</button>
+
+    <div class="naming-result hidden" id="namingResultBox">
+      <div class="sub" id="namingSourceLine"></div>
+      <div class="name" id="namingClassName"></div>
+      <div class="conf" id="namingConfLine"></div>
+    </div>
+
+    <label for="namingConfirmInput" id="namingConfirmLabel" class="hidden">Confirm or correct the name</label>
+    <input type="text" id="namingConfirmInput" class="hidden" placeholder="e.g. canned_black_beans">
+    <button class="btn-primary hidden" id="confirmNameBtn">Confirm Name &amp; Start Capture</button>
+  </div>
+
+  <!-- ===================== Training: capture phase ===================== -->
+  <div class="card hidden" id="screen-training-capture">
+    <h2><span class="step-num">2</span>Capture specimens: <span id="captureClassName"></span></h2>
+    <div class="video-wrap">
+      <video id="captureCamera" autoplay playsinline muted></video>
+      <canvas class="bbox-overlay" id="captureBboxOverlay"></canvas>
+      <div class="live-dot" id="captureLiveDot"><span class="dot"></span><span>REC</span></div>
+    </div>
+    <label for="specimenWeight">This specimen's weight (g) -- optional</label>
+    <input type="number" id="specimenWeight" placeholder="e.g. 195" inputmode="decimal">
+    <div id="captureStatus">Specimens captured: <b id="specimenCount">0</b> &middot; frames sent this specimen: <b id="frameCount">0</b></div>
+
+    <button class="btn-primary" id="recordToggleBtn">Start Recording This Specimen</button>
+    <div class="btn-row">
+      <button class="btn-secondary" id="addSpecimenBtn" disabled>Add Another Specimen</button>
+      <button class="btn-danger" id="finishCaptureBtn" disabled>Done -- Finish Product</button>
+    </div>
+
+    <label style="margin-top:16px"><input type="checkbox" id="writeCheckinBox"> Also write an inventory check-in for this batch</label>
+    <div id="checkinQtyWrap" class="hidden">
+      <label for="checkinQty">Quantity (leave blank to auto-detect)</label>
+      <input type="number" id="checkinQty" inputmode="numeric">
+    </div>
+  </div>
+
+  <!-- ===================== Training: summary ===================== -->
+  <div class="card hidden" id="screen-training-summary">
+    <h2>Onboarding complete</h2>
+    <div class="summary-row"><span>Product</span><span id="sumClassName"></span></div>
+    <div class="summary-row"><span>Specimens captured</span><span id="sumSpecimens"></span></div>
+    <div class="summary-row"><span>Frames used</span><span id="sumFrames"></span></div>
+    <div class="summary-row"><span>Total weight</span><span id="sumWeight"></span></div>
+    <div class="summary-row"><span>Accepted / rejected crops</span><span id="sumAcceptedRejected"></span></div>
+    <div class="summary-row"><span>Learned unit weight</span><span id="sumUnitWeight"></span></div>
+    <div class="summary-row hidden" id="sumCheckinRow"><span>Check-in written</span><span id="sumCheckin"></span></div>
+    <button class="btn-primary" id="restartBtn">Start Another Session</button>
+  </div>
+
+<script>
+'use strict';
+
+// -- shared state -----------------------------------------------------------
+const WS_URL = (location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws/scan';
+const FRAME_INTERVAL_MS = 300;   // ~3fps -- plenty for this scale, see project docstring
+const JPEG_QUALITY = 0.88;   // bumped from 0.7 -- barcode decoding (esp. on curved cans)
+                              // needs real fidelity; vision classification doesn't care
+                              // either way since the model resizes to 192x192 regardless
+
+let ws = null;
+let stream = null;
+let frameTimer = null;
+
+// -- tiny screen-management helpers ------------------------------------------
+const ALL_SCREENS = [
+  'screen-mode-select', 'screen-online-setup', 'screen-online-session',
+  'screen-online-results', 'screen-online-feed',
+  'screen-training-setup', 'screen-training-naming', 'screen-training-capture',
+  'screen-training-summary',
+];
+
+function show(...ids) {
+  for (const id of ALL_SCREENS) {
+    document.getElementById(id).classList.toggle('hidden', !ids.includes(id));
+  }
+}
+
+function $(id) { return document.getElementById(id); }
+
+// -- camera plumbing ----------------------------------------------------------
+async function startCamera(videoEl) {
+  stream = await navigator.mediaDevices.getUserMedia({
+    video: { facingMode: 'environment', width: { ideal: 1280 }, height: { ideal: 720 } },
+    audio: false,
+  });
+  videoEl.srcObject = stream;
+  await videoEl.play().catch(() => {});
+}
+
+function stopCamera() {
+  if (stream) {
+    for (const track of stream.getTracks()) track.stop();
+    stream = null;
+  }
+}
+
+const _canvas = document.createElement('canvas');
+
+function grabFrameDataUrl(videoEl) {
+  if (!videoEl.videoWidth) return null;
+  _canvas.width = videoEl.videoWidth;
+  _canvas.height = videoEl.videoHeight;
+  const ctx = _canvas.getContext('2d');
+  ctx.drawImage(videoEl, 0, 0, _canvas.width, _canvas.height);
+  return _canvas.toDataURL('image/jpeg', JPEG_QUALITY);
+}
+
+// -- live object-tracking overlay --------------------------------------------
+// Drawn from the server's per-frame "bbox" push (api/server.py, backed by
+// core/object_bbox.py's fast edge-detection localizer) -- purely visual
+// feedback so a pantry worker can see when the camera has actually locked
+// onto an item, well before a boundary event fires and a result appears.
+// The video renders at width:100% with its native aspect ratio preserved
+// (no object-fit/cropping), so the overlay canvas's displayed size always
+// has the same aspect ratio as the raw frame -- scaling the box by
+// (canvas size / frame size) alone is correct with no letterboxing to
+// account for.
+function drawBboxOverlay(canvasEl, videoEl, box, frameSize) {
+  const w = videoEl.clientWidth;
+  const h = videoEl.clientHeight;
+  if (!w || !h) return;
+  if (canvasEl.width !== w) canvasEl.width = w;
+  if (canvasEl.height !== h) canvasEl.height = h;
+
+  const ctx = canvasEl.getContext('2d');
+  ctx.clearRect(0, 0, canvasEl.width, canvasEl.height);
+  if (!box || !frameSize) return;
+
+  const [frameW, frameH] = frameSize;
+  const scaleX = canvasEl.width / frameW;
+  const scaleY = canvasEl.height / frameH;
+  const [x0, y0, x1, y1] = box;
+
+  ctx.strokeStyle = '#3ddc84';
+  ctx.lineWidth = 3;
+  ctx.setLineDash([]);
+  ctx.strokeRect(x0 * scaleX, y0 * scaleY, (x1 - x0) * scaleX, (y1 - y0) * scaleY);
+}
+
+function startFrameLoop(videoEl, onFrame) {
+  stopFrameLoop();
+  frameTimer = setInterval(() => {
+    const dataUrl = grabFrameDataUrl(videoEl);
+    if (dataUrl) onFrame(dataUrl);
+  }, FRAME_INTERVAL_MS);
+}
+
+function stopFrameLoop() {
+  if (frameTimer) {
+    clearInterval(frameTimer);
+    frameTimer = null;
+  }
+}
+
+function closeSocket() {
+  stopFrameLoop();
+  stopCamera();
+  if (ws) {
+    try { ws.close(); } catch (e) { /* already closed */ }
+    ws = null;
+  }
+}
+
+// -- mode select ---------------------------------------------------------------
+show('screen-mode-select');
+
+$('pickOnline').addEventListener('click', () => show('screen-online-setup'));
+$('pickTraining').addEventListener('click', () => show('screen-training-setup'));
+$('backFromOnlineSetup').addEventListener('click', () => show('screen-mode-select'));
+$('backFromTrainingSetup').addEventListener('click', () => show('screen-mode-select'));
+
+// ================================================================
+// Online Mode
+// ================================================================
+
+let onlineDirection = 'check_in';
+$('dirCheckIn').addEventListener('click', () => setDirection('check_in'));
+$('dirCheckOut').addEventListener('click', () => setDirection('check_out'));
+
+function setDirection(dir) {
+  onlineDirection = dir;
+  $('dirCheckIn').classList.toggle('active', dir === 'check_in');
+  $('dirCheckOut').classList.toggle('active', dir === 'check_out');
+}
+
+// pending tray + results feed, keyed by item_id for the tray so a
+// confirm/reject can find its own DOM entry without a full re-render.
+let pendingTray = [];
+let resultsFeed = [];
+let trayExpanded = false;
+
+$('trayToggle').addEventListener('click', () => {
+  trayExpanded = !trayExpanded;
+  renderTray();
+});
+
+$('startOnline').addEventListener('click', async () => {
+  const stationId = $('onlineStation').value.trim() || 'default-station';
+  pendingTray = [];
+  resultsFeed = [];
+  renderTray();
+  renderFeed();
+
+  try {
+    await startCamera($('onlineCamera'));
+  } catch (err) {
+    $('onlineStatus').textContent = `Camera error: ${err.message}`;
+    return;
+  }
+
+  show('screen-online-session', 'screen-online-results', 'screen-online-feed');
+  $('onlineStatus').textContent = 'Connecting...';
+
+  ws = new WebSocket(WS_URL);
+  ws.onopen = () => {
+    ws.send(JSON.stringify({ type: 'start', mode: 'online', direction: onlineDirection, station_id: stationId }));
+  };
+  ws.onmessage = (evt) => handleOnlineMessage(JSON.parse(evt.data));
+  ws.onerror = () => { $('onlineStatus').textContent = 'WebSocket error -- see console.'; };
+  ws.onclose = () => { $('onlineStatus').textContent = 'Disconnected.'; };
+});
+
+function handleOnlineMessage(msg) {
+  if (msg.type === 'session_started') {
+    $('onlineStatus').textContent = `Session live (${onlineDirection}). Streaming frames...`;
+    $('onlineLiveDot').classList.add('on');
+    startFrameLoop($('onlineCamera'), (dataUrl) => {
+      const weightVal = $('onlineWeight').value;
+      const frameMsg = { type: 'frame', data: dataUrl, weight_g: weightVal === '' ? null : parseFloat(weightVal) };
+      if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(frameMsg));
+    });
+  } else if (msg.type === 'item_resolved') {
+    resultsFeed.unshift(msg.item);
+    renderFeed();
+  } else if (msg.type === 'results_feed_update') {
+    resultsFeed = msg.feed.slice().reverse();  // newest first for display
+    renderFeed();
+  } else if (msg.type === 'pending_tray_update') {
+    pendingTray = msg.tray;
+    renderTray();
+  } else if (msg.type === 'bbox') {
+    drawBboxOverlay($('onlineBboxOverlay'), $('onlineCamera'), msg.box, msg.frame_size);
+  } else if (msg.type === 'error') {
+    $('onlineStatus').textContent = `Error: ${msg.message}`;
+  }
+}
+
+function renderTray() {
+  $('trayBadge').textContent = String(pendingTray.length);
+  $('trayBadge').className = pendingTray.length ? 'badge badge-count' : 'badge badge-empty';
+
+  const list = $('trayList');
+  list.innerHTML = '';
+  if (!pendingTray.length) {
+    list.innerHTML = '<div id="emptyTray">Nothing waiting on you.</div>';
+    return;
+  }
+  if (!trayExpanded) return;  // badge is visible either way; list only when expanded
+
+  for (const item of pendingTray) {
+    list.appendChild(renderTrayItem(item));
+  }
+}
+
+function renderTrayItem(item) {
+  const el = document.createElement('div');
+  el.className = 'tray-item';
+  const suggested = item.suggested_class_name || '(no suggestion)';
+  el.innerHTML = `
+    <div class="row1"><span>${suggested}</span><span>${(item.confidence * 100).toFixed(0)}%</span></div>
+    <div class="reason">${item.reason === 'needs_human' ? 'No suggestion -- name it yourself' : `Needs a confirm (source: ${item.source})`}</div>
+    <label>Name</label>
+    <input type="text" class="tray-name" value="${item.suggested_class_name || ''}">
+    <label>Quantity</label>
+    <input type="number" class="tray-qty" value="${item.suggested_quantity}" min="1" inputmode="numeric">
+    <div class="btn-row">
+      <button class="btn-primary tray-confirm">Confirm</button>
+      <button class="btn-secondary tray-reject">Reject</button>
+    </div>
+  `;
+  el.querySelector('.tray-confirm').addEventListener('click', () => {
+    const name = el.querySelector('.tray-name').value.trim();
+    const qty = parseInt(el.querySelector('.tray-qty').value, 10);
+    if (!name) { alert('Name is required to confirm.'); return; }
+    ws.send(JSON.stringify({
+      type: 'confirm_pending', item_id: item.item_id,
+      corrected_name: name, quantity: Number.isFinite(qty) ? qty : null,
+    }));
+  });
+  el.querySelector('.tray-reject').addEventListener('click', () => {
+    ws.send(JSON.stringify({ type: 'reject_pending', item_id: item.item_id }));
+  });
+  return el;
+}
+
+function renderFeed() {
+  const list = $('feedList');
+  list.innerHTML = '';
+  if (!resultsFeed.length) {
+    list.innerHTML = '<div id="emptyFeed">No items resolved yet.</div>';
+    return;
+  }
+  for (const item of resultsFeed) {
+    const el = document.createElement('div');
+    el.className = 'feed-item';
+    const tagClass = item.auto ? '' : 'confirmed';
+    el.innerHTML = `
+      <div>
+        <div class="feed-name">${item.class_name}</div>
+        <div class="feed-meta">qty ${item.quantity}${item.weight_g != null ? ` &middot; ${item.weight_g.toFixed(0)}g` : ''}${item.onboarded ? ' &middot; onboarded' : ''}</div>
+      </div>
+      <span class="source-tag ${tagClass}">${item.auto ? item.source : 'confirmed'}</span>
+    `;
+    list.appendChild(el);
+  }
+}
+
+$('stopOnline').addEventListener('click', () => {
+  if (ws && ws.readyState === WebSocket.OPEN) {
+    ws.send(JSON.stringify({ type: 'flush' }));
+  }
+  closeSocket();
+  $('onlineLiveDot').classList.remove('on');
+  show('screen-mode-select');
+});
+
+// ================================================================
+// Training Mode
+// ================================================================
+
+let trainingClassName = null;
+let namingFramesSent = false;
+let trainingPhase = 'naming';  // 'naming' | 'capturing' -- which video/overlay pair is live, for routing 'bbox' pushes
+let recording = false;
+let specimenCount = 0;
+let frameCountThisSpecimen = 0;
+
+$('startTraining').addEventListener('click', async () => {
+  const stationId = $('trainingStation').value.trim() || 'default-station';
+  trainingClassName = null;
+  namingFramesSent = false;
+  trainingPhase = 'naming';
+  recording = false;
+  specimenCount = 0;
+  frameCountThisSpecimen = 0;
+  $('namingResultBox').classList.add('hidden');
+  $('namingConfirmLabel').classList.add('hidden');
+  $('namingConfirmInput').classList.add('hidden');
+  $('confirmNameBtn').classList.add('hidden');
+  $('namingStatus').textContent = 'Show the item to the camera, then resolve.';
+
+  try {
+    await startCamera($('namingCamera'));
+  } catch (err) {
+    $('namingStatus').textContent = `Camera error: ${err.message}`;
+    return;
+  }
+
+  show('screen-training-naming');
+
+  ws = new WebSocket(WS_URL);
+  ws.onopen = () => {
+    ws.send(JSON.stringify({ type: 'start', mode: 'training', station_id: stationId }));
+  };
+  ws.onmessage = (evt) => handleTrainingMessage(JSON.parse(evt.data));
+  ws.onerror = () => { $('namingStatus').textContent = 'WebSocket error -- see console.'; };
+
+  // Naming-phase frames stream immediately; the server buffers them until
+  // "resolve_name" is sent (see the protocol docstring in api/server.py).
+  startFrameLoop($('namingCamera'), (dataUrl) => {
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      const weightVal = $('namingWeight').value;
+      ws.send(JSON.stringify({ type: 'frame', data: dataUrl, weight_g: weightVal === '' ? null : parseFloat(weightVal) }));
+      namingFramesSent = true;
+    }
+  });
+});
+
+$('resolveNameBtn').addEventListener('click', () => {
+  if (!namingFramesSent) {
+    $('namingStatus').textContent = 'Hold the item in front of the camera for a moment first.';
+    return;
+  }
+  $('namingStatus').textContent = 'Resolving...';
+  ws.send(JSON.stringify({ type: 'resolve_name' }));
+});
+
+function handleTrainingMessage(msg) {
+  if (msg.type === 'naming_result') {
+    const r = msg.result;
+    $('namingStatus').textContent = '';
+    $('namingResultBox').classList.remove('hidden');
+    if (r.status === 'resolved' || r.class_name) {
+      $('namingSourceLine').textContent = `Resolved via ${r.source} (status: ${r.status})`;
+      $('namingClassName').textContent = r.class_name;
+      $('namingConfLine').textContent = `${(r.confidence * 100).toFixed(0)}% confidence`;
+    } else {
+      $('namingSourceLine').textContent = r.gemini_error ? `No suggestion (${r.gemini_error})` : 'No suggestion';
+      $('namingClassName').textContent = '(unrecognized)';
+      $('namingConfLine').textContent = '';
+    }
+    $('namingConfirmLabel').classList.remove('hidden');
+    $('namingConfirmInput').classList.remove('hidden');
+    $('namingConfirmInput').value = r.class_name || '';
+    $('confirmNameBtn').classList.remove('hidden');
+  } else if (msg.type === 'bbox') {
+    const canvasEl = trainingPhase === 'capturing' ? $('captureBboxOverlay') : $('namingBboxOverlay');
+    const videoEl = trainingPhase === 'capturing' ? $('captureCamera') : $('namingCamera');
+    drawBboxOverlay(canvasEl, videoEl, msg.box, msg.frame_size);
+  } else if (msg.type === 'name_confirmed') {
+    trainingClassName = msg.class_name;
+    trainingPhase = 'capturing';
+    stopFrameLoop();
+    beginCapturePhase();
+  } else if (msg.type === 'specimen_captured') {
+    specimenCount = msg.count;
+    $('specimenCount').textContent = String(specimenCount);
+    frameCountThisSpecimen = 0;
+    $('frameCount').textContent = '0';
+    recording = false;
+    updateCaptureButtons();
+  } else if (msg.type === 'capture_finished') {
+    renderSummary(msg.result);
+  } else if (msg.type === 'error') {
+    $('captureStatus').textContent = `Error: ${msg.message}`;
+    $('namingStatus').textContent = `Error: ${msg.message}`;
+  }
+}
+
+$('confirmNameBtn').addEventListener('click', () => {
+  const name = $('namingConfirmInput').value.trim();
+  if (!name) { alert('Enter a name first.'); return; }
+  ws.send(JSON.stringify({ type: 'confirm_name', class_name: name }));
+});
+
+function beginCapturePhase() {
+  $('captureClassName').textContent = trainingClassName;
+  show('screen-training-capture');
+  // Camera is shared: re-attach the same live stream to the capture <video>.
+  $('captureCamera').srcObject = stream;
+  $('captureCamera').play().catch(() => {});
+  updateCaptureButtons();
+
+  startFrameLoop($('captureCamera'), (dataUrl) => {
+    if (!recording) return;
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      const weightVal = $('specimenWeight').value;
+      ws.send(JSON.stringify({ type: 'frame', data: dataUrl, weight_g: weightVal === '' ? null : parseFloat(weightVal) }));
+      frameCountThisSpecimen += 1;
+      $('frameCount').textContent = String(frameCountThisSpecimen);
+    }
+  });
+}
+
+$('recordToggleBtn').addEventListener('click', () => {
+  recording = !recording;
+  updateCaptureButtons();
+});
+
+function updateCaptureButtons() {
+  $('recordToggleBtn').textContent = recording ? 'Stop Recording This Specimen' : 'Start Recording This Specimen';
+  $('captureLiveDot').classList.toggle('on', recording);
+  // "Add another" and "finish" both require at least one frame sent for
+  // the specimen currently open (matches TrainingModeController.next_specimen()
+  // needing session.push_frame() called at least once first).
+  $('addSpecimenBtn').disabled = recording || frameCountThisSpecimen === 0;
+  $('finishCaptureBtn').disabled = recording || (specimenCount === 0 && frameCountThisSpecimen === 0);
+}
+
+$('addSpecimenBtn').addEventListener('click', () => {
+  ws.send(JSON.stringify({ type: 'capture_specimen_done' }));
+});
+
+$('writeCheckinBox').addEventListener('change', () => {
+  $('checkinQtyWrap').classList.toggle('hidden', !$('writeCheckinBox').checked);
+});
+
+$('finishCaptureBtn').addEventListener('click', () => {
+  const writeCheckin = $('writeCheckinBox').checked;
+  const qtyVal = $('checkinQty').value;
+  ws.send(JSON.stringify({
+    type: 'finish_capture',
+    write_checkin: writeCheckin,
+    quantity: qtyVal === '' ? null : parseInt(qtyVal, 10),
+  }));
+});
+
+function renderSummary(result) {
+  stopFrameLoop();
+  $('sumClassName').textContent = result.class_name;
+  $('sumSpecimens').textContent = result.specimens_captured;
+  $('sumFrames').textContent = result.frames_used;
+  $('sumWeight').textContent = result.total_weight_g != null ? `${result.total_weight_g.toFixed(0)} g` : 'n/a';
+
+  const ob = result.onboard_result || {};
+  $('sumAcceptedRejected').textContent = `${ob.accepted ?? '?'} / ${ob.rejected ?? '?'}`;
+  $('sumUnitWeight').textContent = ob.weight_profile_mean_g != null ? `${ob.weight_profile_mean_g.toFixed(1)} g` : 'n/a';
+
+  if (result.checkin) {
+    $('sumCheckinRow').classList.remove('hidden');
+    $('sumCheckin').textContent = `qty ${result.checkin.quantity} (event #${result.checkin.inventory_event_id})`;
+  } else {
+    $('sumCheckinRow').classList.add('hidden');
+  }
+
+  show('screen-training-summary');
+}
+
+$('restartBtn').addEventListener('click', () => {
+  closeSocket();
+  show('screen-mode-select');
+});
+</script>
+</body>
+</html>

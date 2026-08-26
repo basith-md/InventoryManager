@@ -1,0 +1,666 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Smart Scanner - Admin Console</title>
+<style>
+  :root { color-scheme: light dark; }
+  * { box-sizing: border-box; }
+  body {
+    font-family: -apple-system, system-ui, sans-serif;
+    max-width: 1180px;
+    margin: 0 auto;
+    padding: 24px 28px 60px;
+    background: #111;
+    color: #eee;
+  }
+  h1 { font-size: 1.5rem; margin: 0 0 4px; }
+  h2 { font-size: 1.1rem; margin: 0 0 4px; }
+  h3 { font-size: 0.95rem; margin: 0 0 10px; color: #ddd; }
+  .sub { color: #888; font-size: 0.85rem; margin-bottom: 20px; }
+  .card {
+    background: #1c1c1c;
+    border: 1px solid #262626;
+    border-radius: 12px;
+    padding: 18px 20px;
+    margin-bottom: 16px;
+  }
+  .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+  @media (max-width: 900px) { .grid2 { grid-template-columns: 1fr; } }
+
+  label { display: block; font-size: 0.85rem; color: #aaa; margin-bottom: 6px; }
+  input[type=number], input[type=text], select, textarea {
+    padding: 9px 10px;
+    border-radius: 8px;
+    border: 1px solid #333;
+    background: #000;
+    color: #eee;
+    font-size: 0.92rem;
+  }
+  input[type=number] { width: 140px; }
+  button {
+    padding: 9px 16px;
+    border: 1px solid #333;
+    border-radius: 8px;
+    background: #262626;
+    color: #eee;
+    font-size: 0.88rem;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  button:hover { background: #2f2f2f; }
+  button:disabled { opacity: 0.45; cursor: default; }
+  .btn-primary { background: #2d7dfc; border-color: #2d7dfc; color: #fff; }
+  .btn-primary:hover { background: #4a8dfd; }
+  .btn-danger { background: #7a2d2d; border-color: #7a2d2d; color: #ffdada; }
+  .btn-danger:hover { background: #8f3535; }
+  .btn-row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
+
+  /* -- tabs -- */
+  .tabs { display: flex; gap: 4px; border-bottom: 1px solid #262626; margin-bottom: 20px; }
+  .tab-btn {
+    background: none; border: none; border-radius: 8px 8px 0 0;
+    padding: 10px 18px; font-size: 0.92rem; font-weight: 600;
+    color: #888; cursor: pointer; margin-bottom: -1px;
+  }
+  .tab-btn:hover { color: #ccc; background: #1a1a1a; }
+  .tab-btn.active { color: #eee; background: #1c1c1c; border: 1px solid #262626; border-bottom-color: #1c1c1c; }
+  .tab-panel { display: none; }
+  .tab-panel.active { display: block; }
+
+  table { width: 100%; border-collapse: collapse; font-size: 0.85rem; }
+  th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid #262626; white-space: nowrap; }
+  th { color: #999; font-weight: 600; font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.03em; }
+  td.wrap { white-space: normal; word-break: break-word; }
+  .table-wrap { overflow-x: auto; border: 1px solid #262626; border-radius: 10px; }
+  .empty { color: #666; padding: 16px; font-size: 0.85rem; }
+  .num { text-align: right; font-variant-numeric: tabular-nums; }
+
+  .pill { display: inline-block; padding: 2px 9px; border-radius: 999px; font-size: 0.76rem; font-weight: 600; }
+  .pill-hit { background: #163a1f; color: #6adf82; }
+  .pill-miss { background: #2a2a2a; color: #aaa; }
+  .pill-error { background: #3a1616; color: #ff8888; }
+  .pill-not_configured { background: #262626; color: #666; }
+  .pill-running { background: #1f3a5c; color: #7ec2ff; }
+  .pill-done { background: #163a1f; color: #6adf82; }
+  .pill-failed { background: #3a1616; color: #ff8888; }
+  .pill-idle { background: #262626; color: #999; }
+
+  .stat-row { display: flex; gap: 24px; flex-wrap: wrap; margin-bottom: 6px; }
+  .stat { min-width: 120px; }
+  .stat .val { font-size: 1.5rem; font-weight: 700; }
+  .stat .lbl { font-size: 0.78rem; color: #888; }
+
+  .setting-row {
+    display: grid; grid-template-columns: 160px 140px 1fr; gap: 14px;
+    align-items: center; padding: 10px 0; border-bottom: 1px solid #232323;
+  }
+  .setting-row:last-child { border-bottom: none; }
+  .setting-row .name { font-weight: 600; font-size: 0.88rem; }
+  .setting-row .bounds { font-size: 0.72rem; color: #777; margin-top: 2px; }
+  .setting-row .desc { font-size: 0.82rem; color: #999; line-height: 1.4; }
+
+  #status, .hint { font-size: 0.8rem; color: #888; }
+  .hint { margin-top: 8px; }
+  code { background: #262626; padding: 1px 5px; border-radius: 4px; font-size: 0.85em; }
+  a.link { color: #6aa8ff; font-size: 0.85rem; text-decoration: none; }
+  a.link:hover { text-decoration: underline; }
+  pre#logView {
+    background: #000; border: 1px solid #262626; border-radius: 8px;
+    padding: 12px; max-height: 340px; overflow: auto; font-size: 0.8rem;
+    line-height: 1.5; white-space: pre-wrap; word-break: break-word;
+  }
+</style>
+</head>
+<body>
+
+<h1>Smart Scanner - Admin Console</h1>
+<div class="sub">Model retraining, boundary-detection tuning, API usage, and inventory snapshot -- desktop, project-owner facing.</div>
+
+<div class="card" style="display:flex; align-items:center; justify-content:space-between; gap:16px; flex-wrap:wrap;">
+  <div>
+    <h3 style="margin-bottom:2px;">Server</h3>
+    <div class="hint" style="margin-top:0;">Running -- this page wouldn't load otherwise. To start it again after stopping, double-click <code>Start Scanner.bat</code> at the project root.</div>
+  </div>
+  <div class="btn-row">
+    <button class="btn-danger" id="stopServerBtn">Stop server</button>
+  </div>
+</div>
+
+<div class="tabs">
+  <button class="tab-btn active" data-tab="model">Model &amp; Retraining</button>
+  <button class="tab-btn" data-tab="settings">Boundary Settings</button>
+  <button class="tab-btn" data-tab="usage">API Usage</button>
+  <button class="tab-btn" data-tab="inventory">Inventory</button>
+</div>
+
+<!-- ============================= MODEL TAB ============================= -->
+<div class="tab-panel active" id="tab-model">
+
+  <div class="grid2">
+    <div class="card">
+      <h3>Deployed model</h3>
+      <div class="stat-row">
+        <div class="stat"><div class="val" id="deployedClassCount">-</div><div class="lbl">deployed classes</div></div>
+        <div class="stat"><div class="val" id="pendingClassCount">-</div><div class="lbl">pending (untrained)</div></div>
+      </div>
+      <div id="pendingClassList" class="hint"></div>
+    </div>
+
+    <div class="card">
+      <h3>Start a retrain</h3>
+      <label for="modeSelect">Mode</label>
+      <select id="modeSelect">
+        <option value="incremental">Incremental -- fine-tune only new classes (cheap)</option>
+        <option value="full">Full -- retrain everything from scratch (expensive)</option>
+      </select>
+      <div class="btn-row" style="margin-top:12px;">
+        <button class="btn-primary" id="startRetrainBtn">Start retrain</button>
+      </div>
+      <div id="retrainMsg" class="hint"></div>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="btn-row" style="justify-content: space-between;">
+      <h3 style="margin:0;">Retrain status</h3>
+      <span id="jobStatus" class="pill pill-idle">idle</span>
+    </div>
+    <div class="stat-row" style="margin-top:12px;">
+      <div class="stat"><div class="val" id="jobMode">-</div><div class="lbl">mode</div></div>
+      <div class="stat"><div class="val" id="jobDuration">-</div><div class="lbl">duration (s)</div></div>
+      <div class="stat"><div class="val" id="jobAcc">-</div><div class="lbl">best val acc</div></div>
+    </div>
+    <div id="jobDetail" class="hint"></div>
+  </div>
+
+  <div class="card">
+    <div class="btn-row" style="justify-content: space-between;">
+      <h3 style="margin:0;">Reload model</h3>
+    </div>
+    <p class="hint" style="margin-top:0;">
+      The server keeps the trained model loaded in memory -- a finished retrain does
+      <strong>not</strong> take effect until you click this. This is deliberate: it keeps a
+      retrain finishing from silently swapping the model out from under an in-flight scan.
+    </p>
+    <div class="btn-row">
+      <button id="reloadModelBtn">Reload model now</button>
+      <span id="reloadMsg" class="hint"></span>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="btn-row" style="justify-content: space-between;">
+      <h3 style="margin:0;">Training log</h3>
+      <div class="btn-row">
+        <label style="display:inline-block; margin:0;"><input type="checkbox" id="logAutoRefresh" checked style="margin-right:4px;"> Auto-refresh while running</label>
+        <button id="refreshLogBtn">Refresh log</button>
+      </div>
+    </div>
+    <pre id="logView">(no log yet)</pre>
+  </div>
+</div>
+
+<!-- ============================ SETTINGS TAB ============================ -->
+<div class="tab-panel" id="tab-settings">
+  <div class="card">
+    <h3>Boundary detection tuning</h3>
+    <p class="hint" style="margin-top:0;">
+      These control how the live camera+scale stream is segmented into "one physical item"
+      windows during Online Mode scanning (see <code>streaming/boundary.py</code>). Changes apply to
+      new scanning sessions immediately -- a session already in progress keeps whatever values it
+      started with.
+    </p>
+    <div id="settingsForm"></div>
+    <div class="btn-row" style="margin-top:16px;">
+      <button class="btn-primary" id="saveSettingsBtn">Save changes</button>
+      <button class="btn-danger" id="resetSettingsBtn">Reset to defaults</button>
+      <span id="settingsMsg" class="hint"></span>
+    </div>
+  </div>
+</div>
+
+<!-- ============================= USAGE TAB ============================= -->
+<div class="tab-panel" id="tab-usage">
+  <div class="btn-row" style="margin-bottom: 14px;">
+    <button id="usageRefreshBtn">Refresh now</button>
+    <label style="display:inline-block; margin:0;"><input type="checkbox" id="usageAutoRefresh" checked style="margin-right:4px;"> Auto-refresh (30s)</label>
+    <span id="usageStatus" class="hint"></span>
+    <a class="link" href="/debug/api-usage/export.csv">Export full log (CSV)</a>
+  </div>
+
+  <div class="card">
+    <h3>Per-source summary</h3>
+    <div class="table-wrap">
+      <table id="summaryTable">
+        <thead>
+          <tr>
+            <th>Source</th>
+            <th class="num">Hit</th>
+            <th class="num">Miss</th>
+            <th class="num">Error</th>
+            <th class="num">Not configured</th>
+            <th class="num">Total</th>
+            <th class="num">Hit rate</th>
+            <th colspan="6" style="border-left: 1px solid #333;">Last 24h (hit / miss / error / n.c. / total / rate)</th>
+          </tr>
+        </thead>
+        <tbody></tbody>
+      </table>
+    </div>
+  </div>
+
+  <div class="card">
+    <h3>Recent calls <span style="font-weight:400; color:#888; font-size:0.8rem;">(last 30)</span></h3>
+    <div class="table-wrap">
+      <table id="recentTable">
+        <thead>
+          <tr>
+            <th>Time</th><th>Source</th><th>Operation</th><th>Query</th>
+            <th>Outcome</th><th class="num">HTTP</th><th class="num">Latency (ms)</th><th>Error</th>
+          </tr>
+        </thead>
+        <tbody></tbody>
+      </table>
+    </div>
+  </div>
+</div>
+
+<!-- =========================== INVENTORY TAB ============================ -->
+<div class="tab-panel" id="tab-inventory">
+  <div class="card">
+    <div class="btn-row" style="justify-content: space-between;">
+      <h3 style="margin:0;">Current stock</h3>
+      <div class="btn-row">
+        <button id="inventoryRefreshBtn">Refresh</button>
+        <a class="link" href="/inventory/current.csv">Export CSV</a>
+        <a class="link" href="/inventory/export.csv">Full ledger CSV</a>
+      </div>
+    </div>
+    <div class="table-wrap" style="margin-top:12px;">
+      <table id="inventoryTable">
+        <thead><tr><th>Class</th><th class="num">Current stock</th></tr></thead>
+        <tbody></tbody>
+      </table>
+    </div>
+  </div>
+</div>
+
+<script>
+// ---------------------------------------------------------------------
+// Tabs
+// ---------------------------------------------------------------------
+document.querySelectorAll(".tab-btn").forEach(btn => {
+  btn.addEventListener("click", () => {
+    document.querySelectorAll(".tab-btn").forEach(b => b.classList.remove("active"));
+    document.querySelectorAll(".tab-panel").forEach(p => p.classList.remove("active"));
+    btn.classList.add("active");
+    document.getElementById("tab-" + btn.dataset.tab).classList.add("active");
+  });
+});
+if (location.hash) {
+  const name = location.hash.replace("#", "");
+  const btn = document.querySelector(`.tab-btn[data-tab="${name}"]`);
+  if (btn) btn.click();
+}
+
+// ---------------------------------------------------------------------
+// Server control
+// ---------------------------------------------------------------------
+document.getElementById("stopServerBtn").addEventListener("click", async () => {
+  if (!confirm("Stop the scanner server? Phones and this dashboard will lose connection until you restart it with Start Scanner.bat.")) return;
+  const btn = document.getElementById("stopServerBtn");
+  btn.disabled = true;
+  btn.textContent = "Stopping...";
+
+  // A bare fetch with no timeout here previously left the button stuck on
+  // "Stopping..." forever with zero feedback if the request never got a
+  // response -- e.g. the server's single-threaded event loop is saturated
+  // handling a phone's active camera stream and never gets around to
+  // scheduling this request at all. That reads as "the button doesn't
+  // work" even though nothing is actually broken -- just busy. Abort after
+  // 10s and say so, rather than hanging silently.
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 10000);
+
+  try {
+    const res = await fetch("/admin/shutdown", { method: "POST", signal: controller.signal });
+    clearTimeout(timeoutId);
+    if (res.ok) {
+      btn.textContent = "Stopped -- reload once restarted";
+      document.body.style.opacity = "0.5";
+    } else {
+      btn.disabled = false;
+      btn.textContent = "Stop server";
+      alert(`Server responded ${res.status} -- it did not stop. Check the server logs.`);
+    }
+  } catch (e) {
+    clearTimeout(timeoutId);
+    if (e.name === "AbortError") {
+      btn.disabled = false;
+      btn.textContent = "Stop server";
+      alert("No response within 10s -- the server may be too busy (e.g. a phone actively streaming) to handle this right now. Try again in a moment, or use Stop Scanner.bat instead.");
+    } else {
+      // A fetch that errors out because the connection was reset as the
+      // process exits (rather than a clean response) lands here on some
+      // browsers -- genuinely ambiguous, so say so rather than a bare
+      // "Stopped" that might be wrong.
+      btn.textContent = "Probably stopped (connection dropped) -- reload once restarted";
+      document.body.style.opacity = "0.5";
+    }
+  }
+});
+
+// ---------------------------------------------------------------------
+// Model & retraining
+// ---------------------------------------------------------------------
+let jobPollTimer = null;
+
+async function loadClasses() {
+  const resp = await fetch("/classes");
+  const data = await resp.json();
+  document.getElementById("deployedClassCount").textContent = data.classes.length;
+}
+
+async function loadRetrainStatus() {
+  const resp = await fetch("/retrain/status");
+  const data = await resp.json();
+
+  document.getElementById("pendingClassCount").textContent = data.pending_classes.length;
+  const listEl = document.getElementById("pendingClassList");
+  listEl.textContent = data.pending_classes.length
+    ? "Pending: " + data.pending_classes.join(", ")
+    : "No pending classes.";
+
+  const statusEl = document.getElementById("jobStatus");
+  statusEl.textContent = data.status;
+  statusEl.className = "pill pill-" + (data.status || "idle");
+
+  document.getElementById("jobMode").textContent = data.mode || "-";
+  document.getElementById("jobDuration").textContent = data.duration_s ?? "-";
+  document.getElementById("jobAcc").textContent = data.best_val_acc != null ? data.best_val_acc.toFixed(4) : "-";
+
+  const detailEl = document.getElementById("jobDetail");
+  if (data.status === "failed") {
+    detailEl.textContent = "Last job failed. Check the training log below.";
+  } else if (data.status === "done") {
+    detailEl.textContent = "Last job finished. Click \"Reload model now\" above to deploy it.";
+  } else if (data.status === "running") {
+    detailEl.textContent = "Job " + (data.job_id || "") + " running (pid " + (data.pid || "?") + ")...";
+  } else {
+    detailEl.textContent = "";
+  }
+
+  if (data.status === "running") {
+    startJobPolling();
+  } else {
+    stopJobPolling();
+  }
+  return data;
+}
+
+function startJobPolling() {
+  if (jobPollTimer) return;
+  jobPollTimer = setInterval(async () => {
+    const data = await loadRetrainStatus();
+    if (document.getElementById("logAutoRefresh").checked) loadLog();
+    if (data.status !== "running") stopJobPolling();
+  }, 3000);
+}
+function stopJobPolling() {
+  if (jobPollTimer) { clearInterval(jobPollTimer); jobPollTimer = null; }
+}
+
+document.getElementById("startRetrainBtn").addEventListener("click", async () => {
+  const mode = document.getElementById("modeSelect").value;
+  const msgEl = document.getElementById("retrainMsg");
+  msgEl.textContent = "Starting...";
+  try {
+    const resp = await fetch("/retrain?mode=" + encodeURIComponent(mode), { method: "POST" });
+    const data = await resp.json();
+    if (data.started) {
+      msgEl.textContent = "Retrain started.";
+    } else {
+      msgEl.textContent = "Not started: " + (data.reason || "unknown reason");
+    }
+    await loadRetrainStatus();
+    loadLog();
+  } catch (e) {
+    msgEl.textContent = "Error: " + e.message;
+  }
+});
+
+document.getElementById("reloadModelBtn").addEventListener("click", async () => {
+  const msgEl = document.getElementById("reloadMsg");
+  msgEl.textContent = "Reloading...";
+  try {
+    const resp = await fetch("/reload-model", { method: "POST" });
+    const data = await resp.json();
+    msgEl.textContent = "Reloaded -- " + data.classes.length + " classes now deployed.";
+    loadClasses();
+    loadRetrainStatus();
+  } catch (e) {
+    msgEl.textContent = "Error: " + e.message;
+  }
+});
+
+async function loadLog() {
+  const resp = await fetch("/retrain/log?lines=60");
+  const data = await resp.json();
+  const view = document.getElementById("logView");
+  view.textContent = data.lines.length ? data.lines.join("\n") : "(no log yet)";
+  view.scrollTop = view.scrollHeight;
+}
+document.getElementById("refreshLogBtn").addEventListener("click", loadLog);
+
+// ---------------------------------------------------------------------
+// Boundary detection settings
+// ---------------------------------------------------------------------
+let settingsSchema = {};
+
+function fmtDefault(spec) {
+  return "default " + spec.default + " -- range " + spec.min + " to " + spec.max;
+}
+
+async function loadSettings() {
+  const resp = await fetch("/admin/settings");
+  const data = await resp.json();
+  settingsSchema = data.schema;
+  const values = data.values;
+
+  const form = document.getElementById("settingsForm");
+  form.innerHTML = "";
+  for (const key of Object.keys(settingsSchema)) {
+    const spec = settingsSchema[key];
+    const row = document.createElement("div");
+    row.className = "setting-row";
+    row.innerHTML = `
+      <div>
+        <div class="name">${key}</div>
+        <div class="bounds">${fmtDefault(spec)}</div>
+      </div>
+      <div>
+        <input type="number" id="setting_${key}" step="${spec.type === 'int' ? '1' : 'any'}"
+               min="${spec.min}" max="${spec.max}" value="${values[key]}">
+      </div>
+      <div class="desc">${spec.description}</div>
+    `;
+    form.appendChild(row);
+  }
+}
+
+document.getElementById("saveSettingsBtn").addEventListener("click", async () => {
+  const msgEl = document.getElementById("settingsMsg");
+  const partial = {};
+  for (const key of Object.keys(settingsSchema)) {
+    const el = document.getElementById("setting_" + key);
+    partial[key] = settingsSchema[key].type === "int" ? parseInt(el.value, 10) : parseFloat(el.value);
+  }
+  msgEl.textContent = "Saving...";
+  try {
+    const resp = await fetch("/admin/settings", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(partial),
+    });
+    if (!resp.ok) {
+      const err = await resp.json();
+      msgEl.textContent = "Rejected: " + (err.detail || resp.status);
+      return;
+    }
+    msgEl.textContent = "Saved. Applies to new scanning sessions from now on.";
+    await loadSettings();
+  } catch (e) {
+    msgEl.textContent = "Error: " + e.message;
+  }
+});
+
+document.getElementById("resetSettingsBtn").addEventListener("click", async () => {
+  const msgEl = document.getElementById("settingsMsg");
+  msgEl.textContent = "Resetting...";
+  try {
+    await fetch("/admin/settings/reset", { method: "POST" });
+    msgEl.textContent = "Reset to defaults.";
+    await loadSettings();
+  } catch (e) {
+    msgEl.textContent = "Error: " + e.message;
+  }
+});
+
+// ---------------------------------------------------------------------
+// API usage (folded in from the old static/debug.html)
+// ---------------------------------------------------------------------
+function pill(outcome) {
+  const label = outcome === "not_configured" ? "not configured" : outcome;
+  return `<span class="pill pill-${outcome}">${label}</span>`;
+}
+function hitRate(bucket) {
+  const total = bucket.total || 0;
+  if (total === 0) return "-";
+  return ((bucket.hit || 0) / total * 100).toFixed(0) + "%";
+}
+function fmtTime(ts) {
+  if (!ts) return "-";
+  return new Date(ts * 1000).toLocaleString(undefined, { hour12: false });
+}
+function fmtLatency(ms) {
+  if (ms === null || ms === undefined) return "-";
+  return ms.toFixed(0);
+}
+function emptyBucket() {
+  return { hit: 0, miss: 0, error: 0, not_configured: 0, total: 0 };
+}
+
+async function loadUsageSummary() {
+  const resp = await fetch("/debug/api-usage");
+  if (!resp.ok) throw new Error(`GET /debug/api-usage -> ${resp.status}`);
+  const data = await resp.json();
+
+  const allTime = data.all_time.by_source || {};
+  const last24h = data.last_24h.by_source || {};
+  const sources = Array.from(new Set([...Object.keys(allTime), ...Object.keys(last24h)])).sort();
+
+  const tbody = document.querySelector("#summaryTable tbody");
+  tbody.innerHTML = "";
+  if (sources.length === 0) {
+    tbody.innerHTML = `<tr><td colspan="13" class="empty">No API calls recorded yet.</td></tr>`;
+    return;
+  }
+  for (const source of sources) {
+    const at = allTime[source] || emptyBucket();
+    const d1 = last24h[source] || emptyBucket();
+    const tr = document.createElement("tr");
+    tr.innerHTML = `
+      <td><strong>${source}</strong></td>
+      <td class="num">${at.hit}</td><td class="num">${at.miss}</td>
+      <td class="num">${at.error}</td><td class="num">${at.not_configured}</td>
+      <td class="num">${at.total}</td><td class="num">${hitRate(at)}</td>
+      <td class="num" style="border-left: 1px solid #262626;">${d1.hit}</td>
+      <td class="num">${d1.miss}</td><td class="num">${d1.error}</td>
+      <td class="num">${d1.not_configured}</td><td class="num">${d1.total}</td>
+      <td class="num">${hitRate(d1)}</td>
+    `;
+    tbody.appendChild(tr);
+  }
+}
+
+async function loadUsageRecent() {
+  const resp = await fetch("/debug/api-usage/recent?limit=30");
+  if (!resp.ok) throw new Error(`GET /debug/api-usage/recent -> ${resp.status}`);
+  const records = await resp.json();
+
+  const tbody = document.querySelector("#recentTable tbody");
+  tbody.innerHTML = "";
+  if (records.length === 0) {
+    tbody.innerHTML = `<tr><td colspan="8" class="empty">No API calls recorded yet.</td></tr>`;
+    return;
+  }
+  for (const r of records) {
+    const tr = document.createElement("tr");
+    tr.innerHTML = `
+      <td>${fmtTime(r.timestamp)}</td><td>${r.source}</td><td>${r.operation}</td>
+      <td>${r.query ?? "-"}</td><td>${pill(r.outcome)}</td>
+      <td class="num">${r.http_status ?? "-"}</td><td class="num">${fmtLatency(r.latency_ms)}</td>
+      <td class="wrap">${r.error_message ?? ""}</td>
+    `;
+    tbody.appendChild(tr);
+  }
+}
+
+async function refreshUsage() {
+  const statusEl = document.getElementById("usageStatus");
+  statusEl.textContent = "Refreshing...";
+  try {
+    await Promise.all([loadUsageSummary(), loadUsageRecent()]);
+    statusEl.textContent = "Updated " + new Date().toLocaleTimeString();
+  } catch (e) {
+    statusEl.textContent = "Refresh failed: " + e.message;
+  }
+}
+document.getElementById("usageRefreshBtn").addEventListener("click", refreshUsage);
+
+let usageTimer = null;
+function setupUsageAutoRefresh() {
+  if (usageTimer) clearInterval(usageTimer);
+  if (document.getElementById("usageAutoRefresh").checked) {
+    usageTimer = setInterval(refreshUsage, 30000);
+  }
+}
+document.getElementById("usageAutoRefresh").addEventListener("change", setupUsageAutoRefresh);
+
+// ---------------------------------------------------------------------
+// Inventory snapshot
+// ---------------------------------------------------------------------
+async function loadInventory() {
+  const resp = await fetch("/inventory/current");
+  const data = await resp.json();
+  const tbody = document.querySelector("#inventoryTable tbody");
+  tbody.innerHTML = "";
+  const names = Object.keys(data).sort();
+  if (names.length === 0) {
+    tbody.innerHTML = `<tr><td colspan="2" class="empty">No inventory activity yet.</td></tr>`;
+    return;
+  }
+  for (const name of names) {
+    const tr = document.createElement("tr");
+    tr.innerHTML = `<td>${name}</td><td class="num">${data[name]}</td>`;
+    tbody.appendChild(tr);
+  }
+}
+document.getElementById("inventoryRefreshBtn").addEventListener("click", loadInventory);
+
+// ---------------------------------------------------------------------
+// Init
+// ---------------------------------------------------------------------
+loadClasses();
+loadRetrainStatus();
+loadLog();
+loadSettings();
+refreshUsage();
+setupUsageAutoRefresh();
+loadInventory();
+</script>
+
+</body>
+</html>
