@@ -13,6 +13,14 @@ Endpoints:
                                     weight filtering + weight profile update)
   POST /inventory/check-in      -- record stock received (append-only ledger)
   POST /inventory/check-out     -- record stock distributed
+  POST /inventory/purge-before  -- DELETE every ledger row older than a
+                                    given timestamp -- an explicit, admin-
+                                    only exception to the append-only
+                                    design; irreversible
+  GET  /inventory/events        -- raw ledger rows (JSON), filterable by
+                                    ?station_id= / ?class_name= / ?event_type=
+                                    / ?limit= -- the admin console's activity
+                                    log
   GET  /inventory/current       -- derived current stock per class (JSON)
   GET  /inventory/current.csv   -- same, as CSV (Excel "Get Data > From Web")
   GET  /inventory/export.csv    -- full event ledger, as CSV
@@ -47,11 +55,14 @@ Run with: uvicorn api.server:app --host 0.0.0.0 --port 8000
 """
 from __future__ import annotations
 
+import asyncio
 import base64
 import csv
 import io
 import os
 import time
+import traceback
+from datetime import datetime, timezone
 
 import cv2
 import numpy as np
@@ -80,14 +91,51 @@ app = FastAPI(title="Smart Inventory Scanner API")
 STATIC_DIR = os.path.join(ML_ROOT, "static")
 app.mount("/app", StaticFiles(directory=STATIC_DIR, html=True), name="static")
 
-_classifier: ProduceClassifier | None = None
+_classifier = None
 
 
-def get_classifier() -> ProduceClassifier:
+def get_classifier():
+    """Which vision backend actually runs is picked once, at first use, by
+    the SCANNER_CLASSIFIER_BACKEND env var: "mobilenet" (default) for the
+    trained-from-scratch checkpoint (core/infer.py), or "clip" for the
+    CLIP-embedding few-shot alternative (core/clip_classifier.py) -- an
+    experiment aimed at the studio-vs-real-countertop generalization gap a
+    live test surfaced. Both expose the same .classes / .predict_proba()
+    contract, so nothing downstream (resolve.py, parallel_resolve.py) needs
+    to know or care which one is loaded."""
     global _classifier
     if _classifier is None:
-        _classifier = ProduceClassifier()
+        _classifier = _build_classifier()
     return _classifier
+
+
+def _build_classifier():
+    backend = os.environ.get("SCANNER_CLASSIFIER_BACKEND", "mobilenet").lower()
+    if backend == "clip":
+        from core.clip_classifier import ClipFewShotClassifier
+
+        return ClipFewShotClassifier()
+    return ProduceClassifier()
+
+
+def _disabled_gemini_fn(*args, **kwargs):
+    """Stand-in for streaming.gemini_fallback.identify_item when
+    SCANNER_DISABLE_GEMINI is set -- raising GeminiNotConfiguredError is
+    exactly the "this path isn't available right now" signal
+    resolution_chain.py already handles gracefully (degrades to
+    STATUS_NEEDS_HUMAN with a gemini_error message), not a new code path.
+    Useful while debugging: it's the single slowest, priciest link in the
+    naming chain, so ruling it out isolates whether a problem (a stuck
+    resolution, a dead connection) is coming from Gemini specifically."""
+    from streaming.gemini_fallback import GeminiNotConfiguredError
+
+    raise GeminiNotConfiguredError("Gemini is disabled (SCANNER_DISABLE_GEMINI is set).")
+
+
+def _gemini_fn_for_session():
+    if os.environ.get("SCANNER_DISABLE_GEMINI", "").lower() in ("1", "true", "yes"):
+        return _disabled_gemini_fn
+    return None  # None -> resolution_chain.py's own default (streaming.gemini_fallback.identify_item)
 
 
 @app.post("/reload-model")
@@ -96,9 +144,12 @@ def reload_model():
     retrain doesn't take effect on its own -- call this after /retrain/status
     shows "done" to actually pick up the new checkpoint. Kept as an explicit
     step rather than auto-reloading, so a retrain finishing never silently
-    swaps the model out from under an in-flight /resolve request."""
+    swaps the model out from under an in-flight /resolve request. Rebuilds
+    whichever backend SCANNER_CLASSIFIER_BACKEND currently selects -- for
+    the CLIP backend this also picks up any newly-onboarded crops, since
+    build_prototypes() re-embeds any class whose crop count changed."""
     global _classifier
-    _classifier = ProduceClassifier()
+    _classifier = _build_classifier()
     return {"reloaded": True, "classes": _classifier.classes}
 
 
@@ -365,6 +416,63 @@ def inventory_check_out(body: CheckEventRequest):
     return _record_event(body, "check_out")
 
 
+class PurgeBeforeRequest(BaseModel):
+    before_timestamp: float
+
+
+class PurgeBeforeResponse(BaseModel):
+    deleted: int
+
+
+@app.post("/inventory/purge-before", response_model=PurgeBeforeResponse)
+def inventory_purge_before(body: PurgeBeforeRequest):
+    """Permanently DELETE every ledger row older than `before_timestamp`
+    (unix seconds) -- a deliberate, explicit exception to the ledger's
+    append-only design (see inventory/store.py's module docstring: every
+    other write path only ever INSERTs). This is an admin/dev utility for
+    clearing out old test/junk data, not something any scan/check-in/
+    check-out flow calls. Irreversible -- the admin console confirms before
+    calling this."""
+    deleted = inv_store.delete_events_before(body.before_timestamp)
+    return PurgeBeforeResponse(deleted=deleted)
+
+
+@app.get("/inventory/events", response_model=list[InventoryEventResponse])
+def inventory_events(
+    limit: int = 50,
+    station_id: str | None = None,
+    class_name: str | None = None,
+    event_type: str | None = None,
+):
+    """Raw ledger rows, most-recent-first -- the admin console's activity
+    log. Unlike /inventory/current.csv and /inventory/export.csv this is
+    JSON, capped by default (`limit`, default 50, matching what the console
+    actually renders), and filterable, so the UI can poll it directly
+    without downloading the whole ledger."""
+    if event_type is not None and event_type not in ("check_in", "check_out"):
+        raise HTTPException(400, "event_type must be 'check_in' or 'check_out'")
+    events = inv_store.all_events(
+        limit=limit, station_id=station_id, class_name=class_name, event_type=event_type
+    )
+    stock = inv_store.current_stock()  # one grouped aggregate, not one query per row
+    return [
+        InventoryEventResponse(
+            id=e.id,
+            timestamp=e.timestamp,
+            station_id=e.station_id,
+            class_name=e.class_name,
+            barcode=e.barcode,
+            event_type=e.event_type,
+            quantity=e.quantity,
+            weight_g=e.weight_g,
+            source=e.source,
+            confidence=e.confidence,
+            current_stock=stock.get(e.class_name, 0),
+        )
+        for e in events
+    ]
+
+
 @app.get("/inventory/current")
 def inventory_current():
     """{class_name: net_quantity} for every class with any ledger activity,
@@ -471,14 +579,18 @@ def debug_api_usage_errors(limit: int = 50):
 @app.get("/debug/api-usage/export.csv")
 def debug_api_usage_export_csv():
     """The full external-API-call log as CSV, most recent first -- same
-    StreamingResponse pattern as /inventory/export.csv."""
+    StreamingResponse pattern as /inventory/export.csv. `timestamp` is the
+    raw unix epoch float (for anyone re-importing this programmatically);
+    `datetime` alongside it is that same instant as a human-readable UTC
+    string, since a bare epoch number is useless to skim in a spreadsheet."""
     buf = io.StringIO()
     writer = csv.writer(buf)
     writer.writerow(
-        ["id", "timestamp", "source", "operation", "query", "outcome", "http_status", "latency_ms", "error_message"]
+        ["id", "timestamp", "datetime", "source", "operation", "query", "outcome", "http_status", "latency_ms", "error_message"]
     )
     for r in usage_store.recent_calls(limit=None):
-        writer.writerow([r.id, r.timestamp, r.source, r.operation, r.query, r.outcome, r.http_status, r.latency_ms, r.error_message])
+        dt = datetime.fromtimestamp(r.timestamp, tz=timezone.utc).isoformat() if r.timestamp else ""
+        writer.writerow([r.id, r.timestamp, dt, r.source, r.operation, r.query, r.outcome, r.http_status, r.latency_ms, r.error_message])
     return StreamingResponse(
         iter([buf.getvalue()]),
         media_type="text/csv",
@@ -567,13 +679,20 @@ def debug_frame_log():
 #       applies once per item at resolution time -- this fires every frame.
 #   {"type": "item_resolved", "item": {...}}            -- online, one new
 #       ResolvedItem, pushed the instant it lands in the results feed,
-#       whether auto-resolved or via a tray confirmation.
+#       whether auto-resolved or via a tray confirmation. Includes "trace":
+#       a human-readable step log of what the resolution pipeline actually
+#       did for this item (object detection, barcode value(s) tried, OCR
+#       text read, what was sent to Gemini and what it said back -- see
+#       streaming/resolution_chain.py's ChainResult.trace) -- static/
+#       index.html renders this under each item so a pantry worker (or
+#       whoever's debugging) can see what happened without touching logs.
 #   {"type": "results_feed_update", "feed": [...]}       -- online, the
 #       full current results feed, pushed alongside item_resolved so a
 #       client can either append incrementally or just re-render the list.
 #   {"type": "pending_tray_update", "tray": [...]}       -- online, the
 #       full current pending tray, pushed whenever it changes (a new item
-#       lands in it, or one leaves via confirm/reject).
+#       lands in it, or one leaves via confirm/reject). Tray items carry
+#       "trace" too, same meaning as above.
 #   {"type": "naming_result", "result": {...}}           -- training, the
 #       ChainResult from resolve_name().
 #   {"type": "name_confirmed", "class_name": "..."}      -- training.
@@ -644,6 +763,7 @@ def _serialize_resolved_item(item) -> dict:
         "onboarded": item.onboarded,
         "resolved_at": item.resolved_at,
         "quantity_detail": _serialize_quantity_detail(item.quantity_detail),
+        "trace": item.trace,
     }
 
 
@@ -659,6 +779,7 @@ def _serialize_pending_item(p) -> dict:
         "barcode": p.chain_result.barcode,
         "suggested_quantity": p.quantity_detail.quantity if p.quantity_detail else 1,
         "quantity_detail": _serialize_quantity_detail(p.quantity_detail),
+        "trace": p.chain_result.trace,
     }
 
 
@@ -670,6 +791,7 @@ def _serialize_chain_result(c) -> dict:
         "confidence": c.confidence,
         "barcode": c.barcode,
         "gemini_error": c.gemini_error,
+        "trace": c.trace,
     }
 
 
@@ -690,6 +812,7 @@ class _ConnState:
         self.last_results_len = 0
         self.last_bbox_time: float = 0.0
         self.last_bbox: dict | None = None  # last {"box", "frame_size"} sent, replayed on throttled frames
+        self.frames_received = 0  # diagnostic only -- see ws_scan()'s disconnect/error logging
 
 
 async def _push_online_updates(websocket: WebSocket, state: "_ConnState") -> None:
@@ -722,6 +845,7 @@ async def _handle_ws_message(websocket: WebSocket, state: "_ConnState", msg: dic
     mtype = msg.get("type")
 
     if mtype == "frame":
+        state.frames_received += 1
         img = _decode_frame(msg.get("data", ""))
         if img is None:
             await websocket.send_json({"type": "error", "message": "Could not decode frame image."})
@@ -760,7 +884,20 @@ async def _handle_ws_message(websocket: WebSocket, state: "_ConnState", msg: dic
                 state.naming_weight_g = weight_g
             return
 
-        session.push_frame(img, weight_g=weight_g)
+        # Most calls just buffer a frame and return fast -- but whichever
+        # call happens to complete a boundary window runs the full naming
+        # chain synchronously inside it: up to 4 sequential blocking
+        # barcode HTTP calls, vision inference, OCR, maybe a multi-second
+        # Gemini call. Calling that directly here would block this
+        # process's ONE asyncio event loop for however long that takes --
+        # not just this connection, every connection, including the
+        # ping/pong keepalive traffic that keeps a WebSocket alive at all.
+        # A live test's connections kept dying mid-scan with code 1006
+        # (abnormal closure, the signature of a socket that went quiet too
+        # long) -- to_thread() moves the blocking work off the event loop
+        # so it stays free to service keepalives (and other connections)
+        # while resolution runs.
+        await asyncio.to_thread(session.push_frame, img, weight_g=weight_g)
         await _push_online_updates(websocket, state)
         return
 
@@ -808,7 +945,10 @@ async def _handle_ws_message(websocket: WebSocket, state: "_ConnState", msg: dic
 
     if mtype == "flush":
         if session.mode == "online":
-            session.flush()
+            # Same blocking-work concern as the "frame" branch above --
+            # flush() can trigger the full naming chain for a still-open
+            # boundary window.
+            await asyncio.to_thread(session.flush)
             await _push_online_updates(websocket, state)
         return
 
@@ -877,25 +1017,39 @@ async def _handle_ws_message(websocket: WebSocket, state: "_ConnState", msg: dic
 async def ws_scan(websocket: WebSocket):
     """Drive one streaming.session.Session per connection. See the protocol
     docstring above for the full message vocabulary; this function is just
-    the accept -> start -> receive-loop -> cleanup shell around it."""
+    the accept -> start -> receive-loop -> cleanup shell around it.
+
+    Diagnostic logging: uvicorn's own access log shows a connection's
+    open/close but nothing about *why* -- an app-level rejection (bad
+    mode/direction) or an exception mid-session used to be caught and
+    reported only back to that one socket, with zero server-side trace.
+    That made "phone connected then went silent, nothing got scanned"
+    reports (a real one came up live) undiagnosable after the fact. The
+    print()s below are deliberately just connection-lifecycle events (open
+    with mode/station, close with how many frames actually arrived, any
+    rejection/exception) -- not per-frame, which would be exactly the kind
+    of per-frame stdout noise the rest of this module avoids."""
     await websocket.accept()
     state = _ConnState()
 
     try:
         start_msg = await websocket.receive_json()
         if start_msg.get("type") not in (None, "start"):
+            print(f"[ws] rejected: first message type was {start_msg.get('type')!r}, not 'start'", flush=True)
             await websocket.send_json({"type": "error", "message": "First message must be a 'start' message."})
             await websocket.close(code=1008)
             return
 
         mode = start_msg.get("mode")
         if mode not in VALID_MODES:
+            print(f"[ws] rejected: invalid mode {mode!r}", flush=True)
             await websocket.send_json({"type": "error", "message": f"mode must be one of {VALID_MODES}, got {mode!r}."})
             await websocket.close(code=1008)
             return
 
         direction = start_msg.get("direction")
         if mode == "online" and direction not in VALID_DIRECTIONS:
+            print(f"[ws] rejected: invalid direction {direction!r} for online mode", flush=True)
             await websocket.send_json(
                 {"type": "error", "message": f"Online mode needs direction to be one of {VALID_DIRECTIONS}, got {direction!r}."}
             )
@@ -904,21 +1058,28 @@ async def ws_scan(websocket: WebSocket):
 
         station_id = start_msg.get("station_id") or DEFAULT_STATION_ID
         classifier = get_classifier()
-        state.session = Session(mode=mode, classifier=classifier, station_id=station_id, direction=direction)
+        state.session = Session(
+            mode=mode, classifier=classifier, station_id=station_id, direction=direction,
+            gemini_fn=_gemini_fn_for_session(),
+        )
 
+        print(f"[ws] session started: mode={mode} station={station_id!r} session_id={state.session.session_id}", flush=True)
         await websocket.send_json({"type": "session_started", "session_id": state.session.session_id, "mode": mode})
 
         while True:
             msg = await websocket.receive_json()
             await _handle_ws_message(websocket, state, msg)
 
-    except WebSocketDisconnect:
+    except WebSocketDisconnect as e:
+        print(f"[ws] disconnected: code={e.code} frames_received={state.frames_received}", flush=True)
         if state.session is not None and state.session.mode == "online":
             try:
                 state.session.flush()
             except Exception:
                 pass
     except Exception as e:  # noqa: BLE001 - never let a bad message crash the server
+        print(f"[ws] EXCEPTION after {state.frames_received} frame(s): {e!r}", flush=True)
+        traceback.print_exc()
         try:
             await websocket.send_json({"type": "error", "message": str(e)})
         except Exception:

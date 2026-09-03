@@ -125,18 +125,54 @@
   }
   .tray-item .row1 { display: flex; justify-content: space-between; font-size: 0.9rem; }
   .tray-item .reason { color: #999; font-size: 0.78rem; margin-top: 2px; }
+  .tray-warn { color: #ff9c9c; font-size: 0.78rem; margin-top: 6px; }
+
+  /* -- add/remove animations for tray + feed items -- CSS-only, driven by
+     a class toggled on the specific DOM node, not a full re-render (see
+     renderTrayItem()'s confirm/reject handlers and renderFeedItem()). */
+  @keyframes itemPopIn {
+    from { opacity: 0; transform: translateY(-8px) scale(0.97); }
+    to { opacity: 1; transform: none; }
+  }
+  @keyframes itemFadeOut {
+    from { opacity: 1; transform: none; max-height: 400px; }
+    to { opacity: 0; transform: scale(0.96); max-height: 0; margin-top: 0; padding-top: 0; padding-bottom: 0; border-width: 0; }
+  }
+  .tray-item, .feed-item { animation: itemPopIn 0.25s ease-out; overflow: hidden; }
+  .tray-item.leaving, .feed-item.leaving {
+    animation: itemFadeOut 0.22s ease-in forwards;
+    pointer-events: none;
+  }
 
   .feed-item {
     display: flex;
-    justify-content: space-between;
-    align-items: center;
+    flex-direction: column;
     padding: 8px 0;
     border-bottom: 1px solid #2a2a2a;
     font-size: 0.9rem;
   }
   .feed-item:last-child { border-bottom: none; }
+  .feed-item-row { display: flex; justify-content: space-between; align-items: center; }
   .feed-name { font-weight: 600; }
   .feed-meta { color: #888; font-size: 0.78rem; }
+
+  /* -- backend trace: what the resolution pipeline actually did for this
+     item (barcode tried, OCR text read, what was sent to Gemini, etc) --
+     see streaming/resolution_chain.py's ChainResult.trace. */
+  .trace-log {
+    margin-top: 8px;
+    padding: 8px 10px;
+    background: #0b0b0b;
+    border: 1px solid #232323;
+    border-radius: 8px;
+    font-size: 0.72rem;
+    line-height: 1.55;
+    max-height: 180px;
+    overflow-y: auto;
+  }
+  .trace-step { display: flex; gap: 7px; color: #aaa; white-space: pre-wrap; word-break: break-word; }
+  .trace-step + .trace-step { margin-top: 4px; }
+  .trace-icon { flex: none; }
   .source-tag {
     font-size: 0.7rem;
     padding: 2px 8px;
@@ -147,6 +183,25 @@
   }
   .source-tag.confirmed { background: #7a6a1f; color: #fff2b8; }
   #emptyFeed, #emptyTray { color: #666; font-size: 0.85rem; text-align: center; padding: 6px 0; }
+
+  .feed-edit-toggle {
+    width: auto; padding: 4px 10px; margin-top: 6px; font-size: 0.72rem;
+    font-weight: 600; border-radius: 20px; background: #262626; color: #aaa;
+  }
+  .feed-edit {
+    margin-top: 8px; padding: 8px; background: #0b0b0b; border: 1px solid #232323;
+    border-radius: 8px;
+  }
+  .feed-edit-row { display: flex; align-items: center; gap: 8px; }
+  .feed-edit-row .feed-qty-step {
+    width: 40px; padding: 8px 0; margin: 0; font-size: 1rem; flex: none;
+  }
+  .feed-edit-row input[type=number] {
+    flex: 1; text-align: center; margin: 0;
+  }
+  .feed-edit .btn-row { margin-top: 8px; }
+  .feed-edit .btn-row button { margin-top: 0; padding: 10px; font-size: 0.85rem; }
+  .feed-edit-msg { font-size: 0.72rem; color: #888; margin-top: 6px; min-height: 1em; }
 
   .naming-result { text-align: center; padding: 8px 0; }
   .naming-result .name { font-size: 1.3rem; font-weight: 700; margin: 6px 0 2px; }
@@ -206,6 +261,7 @@
     <label for="onlineWeight">Current weight (g) -- optional, stand-in for a scale reading</label>
     <input type="number" id="onlineWeight" placeholder="e.g. 195" inputmode="decimal">
     <div id="onlineStatus">Connecting...</div>
+    <button class="btn-primary hidden" id="reconnectOnline">Reconnect</button>
     <button class="btn-danger" id="stopOnline">Stop Scanning</button>
   </div>
 
@@ -298,7 +354,14 @@
 
 // -- shared state -----------------------------------------------------------
 const WS_URL = (location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws/scan';
-const FRAME_INTERVAL_MS = 300;   // ~3fps -- plenty for this scale, see project docstring
+// 300ms (~3fps) until a live test showed the WebSocket dying abnormally
+// (code 1006) within ~5s on a phone's WiFi -- too fast to be server-side
+// blocking, consistent with a weak/congested link choking on sustained
+// throughput. 450ms cuts ~33% of sustained bandwidth without touching
+// JPEG_QUALITY (which was deliberately raised for barcode fidelity, see
+// below) -- a bandwidth-side lever to try alongside checking the actual
+// WiFi signal, not a replacement for that check.
+const FRAME_INTERVAL_MS = 450;
 const JPEG_QUALITY = 0.88;   // bumped from 0.7 -- barcode decoding (esp. on curved cans)
                               // needs real fidelity; vision classification doesn't care
                               // either way since the model resizes to 192x192 regardless
@@ -420,6 +483,7 @@ $('backFromTrainingSetup').addEventListener('click', () => show('screen-mode-sel
 // ================================================================
 
 let onlineDirection = 'check_in';
+let onlineStationId = 'default-station';
 $('dirCheckIn').addEventListener('click', () => setDirection('check_in'));
 $('dirCheckOut').addEventListener('click', () => setDirection('check_out'));
 
@@ -440,8 +504,44 @@ $('trayToggle').addEventListener('click', () => {
   renderTray();
 });
 
+// Wraps opening the WebSocket + sending "start", used both by the initial
+// "Start Scanning" tap and by "Reconnect" after a dropped connection --
+// the camera stream itself is untouched by a WS drop, so reconnecting
+// never needs to re-acquire it.
+//
+// A dropped connection (code 1006 -- abnormal closure, e.g. a flaky WiFi
+// link, not an app-level rejection) discards the server-side Session
+// entirely (streaming/session.py: "Session lives only in this connection's
+// Python stack frame" -- there's no server-side table to resume from), so
+// anything still sitting in the pending tray at the moment of the drop is
+// gone for good, not just unreachable. Reconnecting starts a fresh, empty
+// session; those items would need to be rescanned.
+function connectOnlineWs(stationId) {
+  $('reconnectOnline').classList.add('hidden');
+  $('onlineStatus').textContent = 'Connecting...';
+
+  ws = new WebSocket(WS_URL);
+  ws.onopen = () => {
+    ws.send(JSON.stringify({ type: 'start', mode: 'online', direction: onlineDirection, station_id: stationId }));
+  };
+  ws.onmessage = (evt) => handleOnlineMessage(JSON.parse(evt.data));
+  ws.onerror = () => { $('onlineStatus').textContent = 'WebSocket error -- see console.'; };
+  ws.onclose = () => {
+    stopFrameLoop();
+    $('onlineLiveDot').classList.remove('on');
+    const hadPending = pendingTray.length > 0;
+    $('onlineStatus').textContent =
+      'Connection dropped (likely a WiFi hiccup) -- frame streaming stopped.'
+      + (hadPending ? ' Items still waiting in the tray when this happened were not saved and are gone; tap Reconnect and rescan them.' : ' Tap Reconnect to keep scanning.');
+    pendingTray = [];
+    renderTray();
+    $('reconnectOnline').classList.remove('hidden');
+  };
+}
+
 $('startOnline').addEventListener('click', async () => {
   const stationId = $('onlineStation').value.trim() || 'default-station';
+  onlineStationId = stationId;
   pendingTray = [];
   resultsFeed = [];
   renderTray();
@@ -455,16 +555,10 @@ $('startOnline').addEventListener('click', async () => {
   }
 
   show('screen-online-session', 'screen-online-results', 'screen-online-feed');
-  $('onlineStatus').textContent = 'Connecting...';
-
-  ws = new WebSocket(WS_URL);
-  ws.onopen = () => {
-    ws.send(JSON.stringify({ type: 'start', mode: 'online', direction: onlineDirection, station_id: stationId }));
-  };
-  ws.onmessage = (evt) => handleOnlineMessage(JSON.parse(evt.data));
-  ws.onerror = () => { $('onlineStatus').textContent = 'WebSocket error -- see console.'; };
-  ws.onclose = () => { $('onlineStatus').textContent = 'Disconnected.'; };
+  connectOnlineWs(stationId);
 });
+
+$('reconnectOnline').addEventListener('click', () => connectOnlineWs(onlineStationId));
 
 function handleOnlineMessage(msg) {
   if (msg.type === 'session_started') {
@@ -508,6 +602,57 @@ function renderTray() {
   }
 }
 
+// What the backend actually did for one item -- barcode tried/found, OCR
+// text read, what was sent to Gemini and what it said back, etc (see
+// streaming/resolution_chain.py's ChainResult.trace, threaded through the
+// WS protocol on item_resolved/pending_tray_update). Icon is picked by
+// sniffing each line's content -- the trace is plain text generated
+// server-side, not a structured/typed step list, so this is a best-effort
+// label, not a strict parse.
+function traceIcon(step) {
+  const t = step.toLowerCase();
+  // Order matters: several lines mention more than one keyword (the fixed
+  // "cropped before barcode/vision/OCR" opener mentions all three; a
+  // Gemini-request line always mentions "OCR hint") -- checked most
+  // distinctive/specific first so the icon reflects what the line is
+  // actually about, not just the first keyword substring matched.
+  if (t.startsWith('object detected')) return '\u{1F4E6}'; // 📦
+  if (t.includes('gemini')) return '\u{1F916}';             // 🤖
+  if (t.includes('barcode')) return '\u{1F4CA}';             // 📊
+  if (t.includes('vision')) return '\u{1F441}\u{FE0F}';     // 👁️
+  if (t.includes('ocr')) return '\u{1F524}';                 // 🔤
+  return '•';                                       // •
+}
+
+function escapeHtml(s) {
+  const div = document.createElement('div');
+  div.textContent = s;
+  return div.innerHTML;
+}
+
+function renderTrace(steps) {
+  if (!steps || !steps.length) return '';
+  const rows = steps.map(s => `<div class="trace-step"><span class="trace-icon">${traceIcon(s)}</span><span>${escapeHtml(s)}</span></div>`).join('');
+  return `<div class="trace-log">${rows}</div>`;
+}
+
+// Neither confirm nor reject has anything to fall back to when the socket
+// is already gone (the server-side Session -- and this pending item along
+// with it -- lives only in that one connection, see connectOnlineWs's
+// docstring) -- ws.send() on a CLOSED/CLOSING socket throws, which was
+// previously unhandled: the button looked like it silently did nothing.
+// This sends when possible and otherwise surfaces exactly why, in the
+// item itself, instead of failing invisibly.
+function sendTrayAction(el, msg) {
+  if (!ws || ws.readyState !== WebSocket.OPEN) {
+    const warn = el.querySelector('.tray-warn');
+    warn.textContent = 'Connection lost -- this item was not saved. Tap Reconnect above and rescan it.';
+    return false;
+  }
+  ws.send(JSON.stringify(msg));
+  return true;
+}
+
 function renderTrayItem(item) {
   const el = document.createElement('div');
   el.className = 'tray-item';
@@ -515,6 +660,7 @@ function renderTrayItem(item) {
   el.innerHTML = `
     <div class="row1"><span>${suggested}</span><span>${(item.confidence * 100).toFixed(0)}%</span></div>
     <div class="reason">${item.reason === 'needs_human' ? 'No suggestion -- name it yourself' : `Needs a confirm (source: ${item.source})`}</div>
+    ${renderTrace(item.trace)}
     <label>Name</label>
     <input type="text" class="tray-name" value="${item.suggested_class_name || ''}">
     <label>Quantity</label>
@@ -523,18 +669,27 @@ function renderTrayItem(item) {
       <button class="btn-primary tray-confirm">Confirm</button>
       <button class="btn-secondary tray-reject">Reject</button>
     </div>
+    <div class="tray-warn"></div>
   `;
   el.querySelector('.tray-confirm').addEventListener('click', () => {
     const name = el.querySelector('.tray-name').value.trim();
     const qty = parseInt(el.querySelector('.tray-qty').value, 10);
     if (!name) { alert('Name is required to confirm.'); return; }
-    ws.send(JSON.stringify({
+    const sent = sendTrayAction(el, {
       type: 'confirm_pending', item_id: item.item_id,
       corrected_name: name, quantity: Number.isFinite(qty) ? qty : null,
-    }));
+    });
+    if (sent) {
+      el.querySelectorAll('button').forEach(b => b.disabled = true);
+      el.classList.add('leaving');
+    }
   });
   el.querySelector('.tray-reject').addEventListener('click', () => {
-    ws.send(JSON.stringify({ type: 'reject_pending', item_id: item.item_id }));
+    const sent = sendTrayAction(el, { type: 'reject_pending', item_id: item.item_id });
+    if (sent) {
+      el.querySelectorAll('button').forEach(b => b.disabled = true);
+      el.classList.add('leaving');
+    }
   });
   return el;
 }
@@ -547,18 +702,103 @@ function renderFeed() {
     return;
   }
   for (const item of resultsFeed) {
-    const el = document.createElement('div');
-    el.className = 'feed-item';
-    const tagClass = item.auto ? '' : 'confirmed';
-    el.innerHTML = `
+    list.appendChild(renderFeedItem(item));
+  }
+}
+
+// Once an item has auto-resolved or been confirmed, its ledger event is
+// already written -- the inventory ledger is append-only (see
+// inventory/store.py's module docstring), so "editing" a resolved item's
+// quantity here doesn't rewrite that event. It records a small +/-
+// correction as its own check-in/check-out event for the same class_name,
+// same as a pantry worker noticing a miscount and fixing it by hand.
+// Updates just this one item's displayed quantity in place afterward
+// (not a full renderFeed() re-render, which would wipe out the open edit
+// panel and the "Saved" message this function just wrote into it) -- the
+// authoritative total is always /inventory/current, same as elsewhere.
+async function postQuantityAdjustment(item, delta, msgEl, metaEl) {
+  if (delta === 0) return;
+  const endpoint = delta > 0 ? '/inventory/check-in' : '/inventory/check-out';
+  msgEl.textContent = 'Saving...';
+  try {
+    const resp = await fetch(endpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        class_name: item.class_name,
+        quantity: Math.abs(delta),
+        station_id: onlineStationId,
+        source: 'manual_adjustment',
+      }),
+    });
+    const data = await resp.json();
+    if (!resp.ok) {
+      msgEl.textContent = 'Failed: ' + (data.detail || resp.status);
+      return;
+    }
+    item.quantity += delta;
+    metaEl.innerHTML = `qty ${item.quantity}${item.weight_g != null ? ` &middot; ${item.weight_g.toFixed(0)}g` : ''}${item.onboarded ? ' &middot; onboarded' : ''}`;
+    msgEl.textContent = `Saved -- current stock now ${data.current_stock}.`;
+  } catch (e) {
+    msgEl.textContent = 'Error: ' + e.message;
+  }
+}
+
+function renderFeedItem(item) {
+  const el = document.createElement('div');
+  el.className = 'feed-item';
+  const tagClass = item.auto ? '' : 'confirmed';
+  el.innerHTML = `
+    <div class="feed-item-row">
       <div>
         <div class="feed-name">${item.class_name}</div>
         <div class="feed-meta">qty ${item.quantity}${item.weight_g != null ? ` &middot; ${item.weight_g.toFixed(0)}g` : ''}${item.onboarded ? ' &middot; onboarded' : ''}</div>
       </div>
       <span class="source-tag ${tagClass}">${item.auto ? item.source : 'confirmed'}</span>
-    `;
-    list.appendChild(el);
-  }
+    </div>
+    ${renderTrace(item.trace)}
+    <button class="feed-edit-toggle">Edit qty</button>
+    <div class="feed-edit hidden">
+      <div class="feed-edit-row">
+        <button class="btn-secondary feed-qty-step feed-qty-minus" type="button">&minus;</button>
+        <input type="number" class="feed-qty-delta" value="1" min="1" inputmode="numeric">
+        <button class="btn-secondary feed-qty-step feed-qty-plus" type="button">+</button>
+      </div>
+      <div class="btn-row">
+        <button class="btn-primary feed-qty-add">Add stock</button>
+        <button class="btn-danger feed-qty-remove">Remove stock</button>
+      </div>
+      <div class="feed-edit-msg"></div>
+    </div>
+  `;
+
+  const editPanel = el.querySelector('.feed-edit');
+  el.querySelector('.feed-edit-toggle').addEventListener('click', () => {
+    editPanel.classList.toggle('hidden');
+  });
+
+  const deltaInput = el.querySelector('.feed-qty-delta');
+  el.querySelector('.feed-qty-minus').addEventListener('click', () => {
+    deltaInput.value = Math.max(1, (parseInt(deltaInput.value, 10) || 1) - 1);
+  });
+  el.querySelector('.feed-qty-plus').addEventListener('click', () => {
+    deltaInput.value = (parseInt(deltaInput.value, 10) || 1) + 1;
+  });
+
+  const msgEl = el.querySelector('.feed-edit-msg');
+  const metaEl = el.querySelector('.feed-meta');
+  el.querySelector('.feed-qty-add').addEventListener('click', () => {
+    const n = parseInt(deltaInput.value, 10);
+    if (!Number.isFinite(n) || n <= 0) { msgEl.textContent = 'Enter a quantity first.'; return; }
+    postQuantityAdjustment(item, n, msgEl, metaEl);
+  });
+  el.querySelector('.feed-qty-remove').addEventListener('click', () => {
+    const n = parseInt(deltaInput.value, 10);
+    if (!Number.isFinite(n) || n <= 0) { msgEl.textContent = 'Enter a quantity first.'; return; }
+    postQuantityAdjustment(item, -n, msgEl, metaEl);
+  });
+
+  return el;
 }
 
 $('stopOnline').addEventListener('click', () => {

@@ -153,8 +153,15 @@ def test_export_csv_contains_full_log(api_client):
     rows = list(reader)
     header, data_rows = rows[0], rows[1:]
     assert header == [
-        "id", "timestamp", "source", "operation", "query", "outcome", "http_status", "latency_ms", "error_message",
+        "id", "timestamp", "datetime", "source", "operation", "query", "outcome", "http_status", "latency_ms", "error_message",
     ]
     assert len(data_rows) >= 1
-    queries_in_export = {row[4] for row in data_rows}
+    queries_in_export = {row[5] for row in data_rows}
     assert "0999900001111" in queries_in_export
+
+    # `datetime` is a human-readable rendering of the same `timestamp` --
+    # not just a raw epoch number dumped into a spreadsheet (a live
+    # complaint: "the api usage logs does not have ... datetime").
+    row = next(r for r in data_rows if r[5] == "0999900001111")
+    assert row[2]  # non-empty ISO datetime string
+    assert "T" in row[2]  # ISO 8601

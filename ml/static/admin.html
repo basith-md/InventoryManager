@@ -86,6 +86,8 @@
   .pill-done { background: #163a1f; color: #6adf82; }
   .pill-failed { background: #3a1616; color: #ff8888; }
   .pill-idle { background: #262626; color: #999; }
+  .pill-check_in { background: #163a1f; color: #6adf82; }
+  .pill-check_out { background: #3a2d16; color: #f0b559; }
 
   .stat-row { display: flex; gap: 24px; flex-wrap: wrap; margin-bottom: 6px; }
   .stat { min-width: 120px; }
@@ -120,8 +122,8 @@
 
 <div class="card" style="display:flex; align-items:center; justify-content:space-between; gap:16px; flex-wrap:wrap;">
   <div>
-    <h3 style="margin-bottom:2px;">Server</h3>
-    <div class="hint" style="margin-top:0;">Running -- this page wouldn't load otherwise. To start it again after stopping, double-click <code>Start Scanner.bat</code> at the project root.</div>
+    <h3 style="margin-bottom:2px;">Server <span id="serverStatusPill" class="pill pill-idle">checking...</span></h3>
+    <div class="hint" style="margin-top:0;" id="serverStatusText">Checking whether the server is reachable...</div>
   </div>
   <div class="btn-row">
     <button class="btn-danger" id="stopServerBtn">Stop server</button>
@@ -269,21 +271,100 @@
 
 <!-- =========================== INVENTORY TAB ============================ -->
 <div class="tab-panel" id="tab-inventory">
-  <div class="card">
-    <div class="btn-row" style="justify-content: space-between;">
-      <h3 style="margin:0;">Current stock</h3>
+
+  <div class="grid2">
+    <div class="card">
+      <h3>Current stock</h3>
+      <div class="btn-row" style="justify-content: space-between; margin-bottom: 12px;">
+        <div class="btn-row">
+          <button id="inventoryRefreshBtn">Refresh</button>
+        </div>
+        <div class="btn-row">
+          <a class="link" href="/inventory/current.csv">Export CSV</a>
+          <a class="link" href="/inventory/export.csv">Full ledger CSV</a>
+        </div>
+      </div>
+      <div class="table-wrap" style="max-height: 360px; overflow-y: auto;">
+        <table id="inventoryTable">
+          <thead><tr><th>Class</th><th class="num">Current stock</th></tr></thead>
+          <tbody></tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="card">
+      <h3>Manual check-in / check-out</h3>
+      <p class="hint" style="margin-top:0;">
+        Records a ledger event exactly like a scan does, tagged <code>source: manual</code>
+        and <code>station_id: admin-console</code> so it's distinguishable from scanner-originated
+        events in the log below.
+      </p>
+      <label for="manualClass">Product</label>
+      <input type="text" id="manualClass" list="manualClassOptions" placeholder="e.g. canned_corn" style="width:100%; margin-bottom:12px;">
+      <datalist id="manualClassOptions"></datalist>
+
+      <label for="manualQty">Quantity</label>
+      <input type="number" id="manualQty" min="1" step="1" value="1" style="margin-bottom:12px;">
+
+      <label for="manualBarcode">Barcode (optional)</label>
+      <input type="text" id="manualBarcode" placeholder="optional" style="width:100%; margin-bottom:12px;">
+
       <div class="btn-row">
-        <button id="inventoryRefreshBtn">Refresh</button>
-        <a class="link" href="/inventory/current.csv">Export CSV</a>
-        <a class="link" href="/inventory/export.csv">Full ledger CSV</a>
+        <button class="btn-primary" id="manualCheckInBtn">Check in</button>
+        <button class="btn-danger" id="manualCheckOutBtn">Check out</button>
+      </div>
+      <div id="manualMsg" class="hint"></div>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="btn-row" style="justify-content: space-between; flex-wrap: wrap;">
+      <h3 style="margin:0;">Activity log</h3>
+      <div class="btn-row">
+        <input type="text" id="logFilterClass" placeholder="filter: product" style="width:150px;">
+        <select id="logFilterType">
+          <option value="">all types</option>
+          <option value="check_in">check-in</option>
+          <option value="check_out">check-out</option>
+        </select>
+        <input type="text" id="logFilterStation" placeholder="filter: station" style="width:130px;">
+        <select id="logLimit">
+          <option value="25">25</option>
+          <option value="50" selected>50</option>
+          <option value="100">100</option>
+          <option value="200">200</option>
+        </select>
+        <button id="logRefreshBtn">Refresh</button>
+        <label style="display:inline-block; margin:0;"><input type="checkbox" id="logAutoRefreshInv" style="margin-right:4px;"> Auto-refresh (15s)</label>
       </div>
     </div>
     <div class="table-wrap" style="margin-top:12px;">
-      <table id="inventoryTable">
-        <thead><tr><th>Class</th><th class="num">Current stock</th></tr></thead>
+      <table id="eventLogTable">
+        <thead>
+          <tr>
+            <th>Time</th><th>Type</th><th>Product</th><th class="num">Qty</th>
+            <th class="num">Stock after</th><th>Station</th><th>Source</th><th>Barcode</th>
+          </tr>
+        </thead>
         <tbody></tbody>
       </table>
     </div>
+  </div>
+
+  <div class="card">
+    <h3>Clear old ledger entries</h3>
+    <p class="hint" style="margin-top:0;">
+      Permanently <strong>deletes</strong> every ledger row (check-ins and check-outs) older than the
+      chosen date -- unlike everything else on this page, this is not reversible; there's no export
+      or undo. The inventory ledger is normally append-only by design (see <code>inventory/store.py</code>);
+      this is a deliberate exception meant for clearing out old test data, not routine use.
+    </p>
+    <label for="purgeBeforeDate">Delete everything before</label>
+    <input type="date" id="purgeBeforeDate" style="margin-bottom:12px;">
+    <div class="btn-row">
+      <button class="btn-danger" id="purgeBeforeBtn">Delete entries before this date</button>
+    </div>
+    <div id="purgeMsg" class="hint"></div>
   </div>
 </div>
 
@@ -304,6 +385,45 @@ if (location.hash) {
   const btn = document.querySelector(`.tab-btn[data-tab="${name}"]`);
   if (btn) btn.click();
 }
+
+// ---------------------------------------------------------------------
+// Server status polling -- the banner used to just assert "Running"
+// unconditionally on the theory that the page couldn't have loaded
+// otherwise. That's false the moment the tab is a stale reload, a
+// back-forward-cache restore, or (the case that actually came up) this file
+// opened directly as file://... instead of through the server -- the static
+// HTML/CSS renders fine standalone, but every fetch() on the page silently
+// fails. Poll /health instead of assuming.
+// ---------------------------------------------------------------------
+async function checkServerStatus() {
+  const pill = document.getElementById("serverStatusPill");
+  const textEl = document.getElementById("serverStatusText");
+  const stopBtn = document.getElementById("stopServerBtn");
+
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 4000);
+  try {
+    const resp = await fetch("/health", { signal: controller.signal, cache: "no-store" });
+    clearTimeout(timeoutId);
+    if (!resp.ok) throw new Error("HTTP " + resp.status);
+    pill.textContent = "online";
+    pill.className = "pill pill-hit";
+    textEl.textContent = "Reachable right now.";
+    stopBtn.disabled = false;
+    if (stopBtn.textContent === "Server offline") stopBtn.textContent = "Stop server";
+  } catch (e) {
+    clearTimeout(timeoutId);
+    pill.textContent = "offline";
+    pill.className = "pill pill-error";
+    textEl.innerHTML = location.protocol === "file:"
+      ? "Not reachable -- this page was opened as a local file, not through the server. Once it's running, open <code>https://localhost:8000/app/admin.html</code> instead."
+      : "Not reachable -- the server looks stopped. Double-click <code>Start Scanner.bat</code> at the project root, then reload this page.";
+    stopBtn.disabled = true;
+    stopBtn.textContent = "Server offline";
+  }
+}
+checkServerStatus();
+setInterval(checkServerStatus, 10000);
 
 // ---------------------------------------------------------------------
 // Server control
@@ -330,6 +450,7 @@ document.getElementById("stopServerBtn").addEventListener("click", async () => {
     if (res.ok) {
       btn.textContent = "Stopped -- reload once restarted";
       document.body.style.opacity = "0.5";
+      setTimeout(checkServerStatus, 1500);
     } else {
       btn.disabled = false;
       btn.textContent = "Stop server";
@@ -348,6 +469,7 @@ document.getElementById("stopServerBtn").addEventListener("click", async () => {
       // "Stopped" that might be wrong.
       btn.textContent = "Probably stopped (connection dropped) -- reload once restarted";
       document.body.style.opacity = "0.5";
+      setTimeout(checkServerStatus, 1500);
     }
   }
 });
@@ -647,8 +769,167 @@ async function loadInventory() {
     tr.innerHTML = `<td>${name}</td><td class="num">${data[name]}</td>`;
     tbody.appendChild(tr);
   }
+
+  // Datalist for the manual check-in/out form -- known product names, so a
+  // pantry volunteer can type a few letters instead of copying an exact
+  // class_name string. Deliberately not restricted to /classes (trained
+  // vision classes) -- a class with ledger history but no trained model yet
+  // (e.g. checked in by barcode only) should still autocomplete.
+  const options = document.getElementById("manualClassOptions");
+  options.innerHTML = names.map(n => `<option value="${n}">`).join("");
 }
 document.getElementById("inventoryRefreshBtn").addEventListener("click", loadInventory);
+
+// ---------------------------------------------------------------------
+// Manual check-in / check-out
+// ---------------------------------------------------------------------
+async function submitManualEvent(eventType) {
+  const msgEl = document.getElementById("manualMsg");
+  const classEl = document.getElementById("manualClass");
+  const qtyEl = document.getElementById("manualQty");
+  const barcodeEl = document.getElementById("manualBarcode");
+
+  const className = classEl.value.trim();
+  const quantity = parseInt(qtyEl.value, 10);
+  if (!className) { msgEl.textContent = "Enter a product name first."; return; }
+  if (!Number.isInteger(quantity) || quantity <= 0) { msgEl.textContent = "Quantity must be a positive whole number."; return; }
+
+  const body = {
+    class_name: className,
+    quantity,
+    station_id: "admin-console",
+    source: "manual",
+  };
+  const barcode = barcodeEl.value.trim();
+  if (barcode) body.barcode = barcode;
+
+  msgEl.textContent = (eventType === "check_in" ? "Checking in..." : "Checking out...");
+  try {
+    const resp = await fetch(`/inventory/${eventType === "check_in" ? "check-in" : "check-out"}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    const data = await resp.json();
+    if (!resp.ok) {
+      msgEl.textContent = "Rejected: " + (data.detail || resp.status);
+      return;
+    }
+    msgEl.textContent = `Done -- ${className} now at ${data.current_stock}.`;
+    qtyEl.value = "1";
+    barcodeEl.value = "";
+    loadInventory();
+    loadEventLog();
+  } catch (e) {
+    msgEl.textContent = "Error: " + e.message;
+  }
+}
+document.getElementById("manualCheckInBtn").addEventListener("click", () => submitManualEvent("check_in"));
+document.getElementById("manualCheckOutBtn").addEventListener("click", () => submitManualEvent("check_out"));
+
+// ---------------------------------------------------------------------
+// Activity log
+// ---------------------------------------------------------------------
+function eventPill(eventType) {
+  const label = eventType === "check_in" ? "check-in" : "check-out";
+  return `<span class="pill pill-${eventType}">${label}</span>`;
+}
+
+async function loadEventLog() {
+  const params = new URLSearchParams();
+  params.set("limit", document.getElementById("logLimit").value);
+  const classFilter = document.getElementById("logFilterClass").value.trim();
+  const typeFilter = document.getElementById("logFilterType").value;
+  const stationFilter = document.getElementById("logFilterStation").value.trim();
+  if (classFilter) params.set("class_name", classFilter);
+  if (typeFilter) params.set("event_type", typeFilter);
+  if (stationFilter) params.set("station_id", stationFilter);
+
+  const resp = await fetch("/inventory/events?" + params.toString());
+  const rows = await resp.json();
+  const tbody = document.querySelector("#eventLogTable tbody");
+  tbody.innerHTML = "";
+  if (rows.length === 0) {
+    tbody.innerHTML = `<tr><td colspan="8" class="empty">No matching events.</td></tr>`;
+    return;
+  }
+  for (const r of rows) {
+    const tr = document.createElement("tr");
+    tr.innerHTML = `
+      <td>${fmtTime(r.timestamp)}</td>
+      <td>${eventPill(r.event_type)}</td>
+      <td>${r.class_name}</td>
+      <td class="num">${r.quantity}</td>
+      <td class="num">${r.current_stock}</td>
+      <td>${r.station_id}</td>
+      <td>${r.source ?? "-"}</td>
+      <td>${r.barcode ?? "-"}</td>
+    `;
+    tbody.appendChild(tr);
+  }
+}
+document.getElementById("logRefreshBtn").addEventListener("click", loadEventLog);
+document.getElementById("logFilterClass").addEventListener("change", loadEventLog);
+document.getElementById("logFilterType").addEventListener("change", loadEventLog);
+document.getElementById("logFilterStation").addEventListener("change", loadEventLog);
+document.getElementById("logLimit").addEventListener("change", loadEventLog);
+
+let eventLogTimer = null;
+function setupEventLogAutoRefresh() {
+  if (eventLogTimer) clearInterval(eventLogTimer);
+  if (document.getElementById("logAutoRefreshInv").checked) {
+    eventLogTimer = setInterval(loadEventLog, 15000);
+  }
+}
+document.getElementById("logAutoRefreshInv").addEventListener("change", setupEventLogAutoRefresh);
+
+// ---------------------------------------------------------------------
+// Clear old ledger entries -- the one destructive, irreversible action in
+// this whole console (everything else here either can't lose data, or has
+// an export/undo). See inventory/store.py's delete_events_before(): this
+// is a deliberate exception to the ledger's normal append-only design.
+// ---------------------------------------------------------------------
+document.getElementById("purgeBeforeBtn").addEventListener("click", async () => {
+  const msgEl = document.getElementById("purgeMsg");
+  const dateEl = document.getElementById("purgeBeforeDate");
+  const dateStr = dateEl.value;
+  if (!dateStr) { msgEl.textContent = "Pick a date first."; return; }
+
+  // Local midnight of the chosen date, matching how fmtTime() above
+  // displays every other timestamp on this page (toLocaleString, not UTC).
+  const cutoffMs = new Date(dateStr + "T00:00:00").getTime();
+  if (Number.isNaN(cutoffMs)) { msgEl.textContent = "Invalid date."; return; }
+  const cutoffTimestamp = cutoffMs / 1000;
+
+  if (!confirm(
+    `Permanently delete every check-in/check-out recorded before ${dateStr}?\n\n` +
+    `This cannot be undone -- there is no export or undo for this action. ` +
+    `Current stock totals will change to reflect only what's left.`
+  )) return;
+
+  const btn = document.getElementById("purgeBeforeBtn");
+  btn.disabled = true;
+  msgEl.textContent = "Deleting...";
+  try {
+    const resp = await fetch("/inventory/purge-before", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ before_timestamp: cutoffTimestamp }),
+    });
+    const data = await resp.json();
+    if (!resp.ok) {
+      msgEl.textContent = "Failed: " + (data.detail || resp.status);
+      return;
+    }
+    msgEl.textContent = `Deleted ${data.deleted} entr${data.deleted === 1 ? "y" : "ies"} recorded before ${dateStr}.`;
+    loadInventory();
+    loadEventLog();
+  } catch (e) {
+    msgEl.textContent = "Error: " + e.message;
+  } finally {
+    btn.disabled = false;
+  }
+});
 
 // ---------------------------------------------------------------------
 // Init
@@ -660,6 +941,7 @@ loadSettings();
 refreshUsage();
 setupUsageAutoRefresh();
 loadInventory();
+loadEventLog();
 </script>
 
 </body>
