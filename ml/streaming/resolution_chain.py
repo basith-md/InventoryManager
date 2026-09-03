@@ -266,10 +266,18 @@ def run_naming_chain(
         f"Gemini suggested {guess.get('category')!r} (specific guess: {guess.get('specific_guess')!r}, "
         f"stated confidence: {guess.get('confidence')!r}) -- needs a human tap to confirm."
     )
+    # specific_guess ("canned green beans") is Gemini's actual free-text
+    # read of the item -- category is deliberately just whichever existing
+    # taxonomy entry it was constrained to pick from (see gemini_fallback.py's
+    # prompt), which can be much broader than what Gemini actually saw. The
+    # pending tray's name field should default to the more useful one, same
+    # name-first-then-broader-fallback priority the barcode branch above
+    # already uses for exactly this reason.
+    suggested_name = guess.get("specific_guess") or guess.get("category")
     return ChainResult(
         status=STATUS_NEEDS_CONFIRM,
         source="gemini",
-        class_name=slugify(guess.get("category")) if guess.get("category") else None,
+        class_name=slugify(suggested_name) if suggested_name else None,
         confidence=confidence,
         parallel_result=parallel,
         gemini_guess=guess,

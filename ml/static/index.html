@@ -117,6 +117,17 @@
     align-items: center;
     cursor: pointer;
   }
+  .pause-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin-top: 10px;
+    flex-wrap: wrap;
+  }
+  .pause-row button { width: auto; padding: 8px 14px; font-size: 0.82rem; }
+  .pause-row button.active { background: #7a6a1f; color: #fff2b8; }
+  .pause-note { font-size: 0.78rem; color: #f2c14e; }
+
   .tray-item {
     background: #151515;
     border-radius: 8px;
@@ -269,6 +280,10 @@
     <div class="tray-header" id="trayToggle">
       <h2 style="margin:0">Pending Tray</h2>
       <span class="badge badge-empty" id="trayBadge">0</span>
+    </div>
+    <div class="pause-row">
+      <button class="btn-secondary" id="pauseStreamBtn" style="margin-top:0">Pause Scanning</button>
+      <span id="pauseNote" class="pause-note hidden">Paused -- a Gemini suggestion needs your input</span>
     </div>
     <div id="trayList"><div id="emptyTray">Nothing waiting on you.</div></div>
   </div>
@@ -504,6 +519,41 @@ $('trayToggle').addEventListener('click', () => {
   renderTray();
 });
 
+// -- pause/resume frame streaming --------------------------------------
+// New frames keep arriving (and can trigger new boundary events/tray
+// items) even while a pending item is sitting there waiting on a typed
+// correction -- distracting mid-review, and actively counterproductive
+// right after a Gemini guess lands, since that's exactly the moment more
+// scans piling in makes the tray harder to work through. This only ever
+// stops CLIENT frame sends; the WebSocket itself and the pending tray
+// stay live, so confirming/rejecting an already-resolved item still
+// works while paused.
+let framePaused = false;
+
+function setFramePaused(paused, note) {
+  framePaused = paused;
+  const btn = $('pauseStreamBtn');
+  btn.textContent = paused ? 'Resume Scanning' : 'Pause Scanning';
+  btn.classList.toggle('active', paused);
+  const noteEl = $('pauseNote');
+  if (paused && note) {
+    noteEl.textContent = note;
+    noteEl.classList.remove('hidden');
+  } else {
+    noteEl.classList.add('hidden');
+  }
+}
+
+$('pauseStreamBtn').addEventListener('click', () => {
+  setFramePaused(!framePaused, framePaused ? '' : 'Paused -- tap Resume Scanning when you’re done reviewing');
+});
+
+// Tracks item_ids already seen so a pending_tray_update can tell a
+// genuinely NEW item apart from ones already sitting there -- only a
+// newly-arrived Gemini suggestion should trigger an auto-pause, not every
+// unrelated tray update.
+let seenPendingIds = new Set();
+
 // Wraps opening the WebSocket + sending "start", used both by the initial
 // "Start Scanning" tap and by "Reconnect" after a dropped connection --
 // the camera stream itself is untouched by a WS drop, so reconnecting
@@ -519,6 +569,11 @@ $('trayToggle').addEventListener('click', () => {
 function connectOnlineWs(stationId) {
   $('reconnectOnline').classList.add('hidden');
   $('onlineStatus').textContent = 'Connecting...';
+  // A fresh/reconnected session has no pending tray of its own yet -- stale
+  // pause state from a review that no longer has anything to review would
+  // otherwise leave frames stuck not-sending with no obvious reason why.
+  seenPendingIds = new Set();
+  setFramePaused(false);
 
   ws = new WebSocket(WS_URL);
   ws.onopen = () => {
@@ -565,6 +620,7 @@ function handleOnlineMessage(msg) {
     $('onlineStatus').textContent = `Session live (${onlineDirection}). Streaming frames...`;
     $('onlineLiveDot').classList.add('on');
     startFrameLoop($('onlineCamera'), (dataUrl) => {
+      if (framePaused) return;
       const weightVal = $('onlineWeight').value;
       const frameMsg = { type: 'frame', data: dataUrl, weight_g: weightVal === '' ? null : parseFloat(weightVal) };
       if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(frameMsg));
@@ -576,6 +632,17 @@ function handleOnlineMessage(msg) {
     resultsFeed = msg.feed.slice().reverse();  // newest first for display
     renderFeed();
   } else if (msg.type === 'pending_tray_update') {
+    // A newly-arrived Gemini suggestion (as opposed to one already sitting
+    // in the tray from before this update) auto-pauses streaming -- that's
+    // the moment a typed correction is most needed and more incoming scans
+    // are least wanted. Only fires on a genuinely new item_id, and only
+    // auto-pauses (never auto-resumes) -- resuming is always the human's
+    // call, via the button.
+    const newGeminiItem = msg.tray.find(item => item.source === 'gemini' && !seenPendingIds.has(item.item_id));
+    if (newGeminiItem && !framePaused) {
+      setFramePaused(true, 'Paused -- Gemini suggested a name below, review it before scanning more');
+    }
+    seenPendingIds = new Set(msg.tray.map(item => item.item_id));
     pendingTray = msg.tray;
     renderTray();
   } else if (msg.type === 'bbox') {
