@@ -22,10 +22,8 @@ import torch
 from torch.utils.data import Dataset
 
 from core.augment import composite
-from core.paths import ML_ROOT
-from core.pseudo_label import crop_to_mask, segment_object
+from core.paths import DATA_DIR, ML_ROOT
 
-DATA_DIR = r"C:\Users\basit\Desktop\Project\InventoryManager\Dataset"
 CROP_CACHE_DIR = os.path.join(ML_ROOT, "cache", "crops")
 
 BACKGROUND_CLASS = "background"

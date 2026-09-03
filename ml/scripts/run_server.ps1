@@ -47,6 +47,13 @@ if (-not $PythonExe) {
 
 New-Item -ItemType Directory -Force -Path $CacheDir | Out-Null
 
+# --- Ensure the dev HTTPS cert exists and covers this machine's current LAN
+# IP(s) -- a fresh clone has none at all (ml/cache/ is gitignored), and this
+# network's IP has changed repeatedly across sessions; see
+# generate_dev_cert.ps1's own docstring. Never fatal: no OpenSSL found just
+# means no cert, and the block below already degrades to plain HTTP for that.
+& (Join-Path $PSScriptRoot "generate_dev_cert.ps1")
+
 # --- Stop anything already on this port (stale run, crashed without cleanup) ---
 $existing = Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue
 foreach ($conn in $existing) {

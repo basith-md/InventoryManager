@@ -22,6 +22,15 @@ import os
 _REAL_ML_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ML_ROOT = os.environ.get("SCANNER_ML_ROOT") or _REAL_ML_ROOT
 
+# The raw training-photo tree (Dataset/, project-root-relative -- gitignored,
+# large, re-downloadable, see the project's .gitignore). Training-only
+# plumbing (core/dataset.py, scripts/build_crop_cache.py) needs this;
+# nothing at runtime does. Derived from _REAL_ML_ROOT, not the possibly
+# SCANNER_ML_ROOT-overridden ML_ROOT above, for the same reason the .env
+# load below is: a test redirecting ML_ROOT to a scratch cache dir has
+# nothing to do with where the real dataset lives on disk.
+DATA_DIR = os.path.join(os.path.dirname(_REAL_ML_ROOT), "Dataset")
+
 try:
     from dotenv import load_dotenv
 

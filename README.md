@@ -6,7 +6,7 @@ Built around the [PseudoAugment](PseudoAugment_Enabling_Smart_Checkout_Adoption_
 
 ## What it does
 
-- **Identifies items four ways**, raced in priority order: a decoded barcode (checked against Open Food Facts → Open Products Facts → USDA FoodData Central) always wins if recognized; otherwise a trained vision classifier; otherwise OCR text read off the packaging fuzzy-matched against known categories; otherwise a constrained Gemini Vision call as a last resort.
+- **Identifies items several ways**, raced in priority order: a decoded barcode (Open Food Facts → Open Products Facts, checked concurrently, then USDA FoodData Central → UPCitemdb) always wins if recognized; otherwise a confident trained vision classifier; otherwise the OCR-read brand/product text is searched against Open Food Facts directly (auto-resolved if it also confirms a barcode that was decoded but not recognized, otherwise a suggestion); otherwise a less-confident vision guess, or OCR fuzzy-matched against locally-known categories; otherwise a constrained Gemini Vision call as the last resort.
 - **Cross-validates with weight** — a connected scale (or a typed-in reading) is fused with the vision guess, and used to figure out *how many* units are on the scale (a bag of 5 apples isn't 5 identical apples).
 - **Two modes**: **Online Mode** for everyday fast scanning (non-blocking — start the next item without waiting on one that's still unsure), and **Training Mode** for deliberately teaching it a new product with multiple physical specimens.
 - **Learns as it goes** — a barcode match, or anything a human confirms, becomes new training data. New classes need an explicit retrain (incremental or full) before Online Mode recognizes them.
@@ -17,24 +17,28 @@ Built around the [PseudoAugment](PseudoAugment_Enabling_Smart_Checkout_Adoption_
 ```mermaid
 flowchart TD
     A[Frame window arrives] --> B["Crop to object bbox\n(core/object_bbox.py)"]
-    B --> C1[Barcode: detect + lookup]
+    B --> C1["Barcode: detect + lookup\n(OFF+OPF concurrent, then USDA, then UPCitemdb)"]
     B --> C2[Vision: classify × weight]
     B --> C3["OCR: extract text\n(local, free)"]
     C1 --> D1{Barcode recognized?}
-    D1 -- yes --> R1([RESOLVED — barcode wins])
-    D1 -- no --> D2{Vision decision?}
+    D1 -- yes --> R1([RESOLVED — barcode wins, conf 1.0])
+    D1 -- no --> D2{Vision ≥ 0.85?}
     C2 --> D2
-    D2 -- AUTO_ACCEPT ≥0.85 --> R2([RESOLVED — vision confident])
-    D2 -- CONFIRM 0.50–0.85 --> P1([Pending tray — source=vision])
-    D2 -- UNKNOWN --> D3{OCR match ≥0.6?}
+    D2 -- AUTO_ACCEPT --> R2([RESOLVED — vision confident])
+    D2 -- no --> D3{"OCR text →\nsearch Open Food Facts?"}
     C3 --> D3
-    D3 -- yes --> P2([Pending tray — source=ocr])
-    D3 -- no --> G["Gemini fallback\n(+ OCR text as hint)"]
-    G -- hit --> P3([Pending tray — source=gemini])
+    D3 -- "hit, verified by a decoded barcode" --> R3([RESOLVED — barcode-equivalent, conf 1.0])
+    D3 -- "hit, unverified" --> P1([Pending tray — source=ocr_search])
+    D3 -- miss/no text --> D4{Vision ≥ 0.50?}
+    D4 -- CONFIRM --> P2([Pending tray — source=vision])
+    D4 -- no --> D5{OCR match ≥0.6 vs. known classes?}
+    D5 -- yes --> P3([Pending tray — source=ocr])
+    D5 -- no --> G["Gemini fallback\n(+ OCR text as hint)"]
+    G -- hit --> P4([Pending tray — source=gemini])
     G -- fail/unconfigured --> N([needs_human — no suggestion])
 ```
 
-Barcode, vision, and OCR run **concurrently** (a 3-thread pool) on every frame window, but are consulted strictly in that priority order — the moment one returns a usable answer, the rest are ignored for that item. Every frame is cropped to the object's bounding box first (fast edge-detection localization, not full segmentation) before any of the three run — this both improves OCR/barcode legibility and narrows the gap between the vision model's tightly-cropped training photos and a real camera pointed at a cluttered countertop.
+Barcode, vision, and OCR run **concurrently** (a 3-thread pool) on every frame window; the OCR-driven Open Food Facts search only runs if barcode search came up empty and vision didn't already auto-accept, so it never adds latency to the common case. Every frame is cropped to the object's bounding box first (fast edge-detection localization, not full segmentation) before any of the three run — this both improves OCR/barcode legibility and narrows the gap between the vision model's tightly-cropped training photos and a real camera pointed at a cluttered countertop. A published, more detailed version of this diagram: [Item Resolution Pipeline](https://claude.ai/code/artifact/34b56339-e8d7-4918-b33d-6d989dfeb56a).
 
 ## Project layout
 
@@ -68,8 +72,8 @@ ml/
   settings/                  Runtime-tunable boundary-detection constants (JSON file, admin-editable)
   training/                  train.py (from scratch), finetune.py (incremental, frozen-backbone), retrain_manager.py (background job)
   static/                    index.html (scanner client), admin.html (admin console)
-  scripts/                   run_server.ps1 / stop_server.ps1, dataset seeding scripts
-  tests/                     unit/ (16 files) + system/ (7 files) -- pytest
+  scripts/                   run_server.ps1 / stop_server.ps1 / generate_dev_cert.ps1, dataset seeding scripts
+  tests/                     unit/ (18 files) + system/ (7 files) -- pytest
 esp32-scale/                 HX711 load-cell firmware, serves weight as JSON over local WiFi
 Start Scanner.bat / Stop Scanner.bat   Double-click launchers (project root)
 ```
@@ -81,7 +85,7 @@ cd ml
 pip install -r requirements.txt
 ```
 
-Create a `.env` file at the project root (never committed — see `.gitignore`):
+Copy `.env.example` (project root) to `.env` and fill in whichever keys you have — `.env` is never committed, see `.gitignore`:
 
 ```
 GEMINI_API_KEY=...
@@ -89,13 +93,13 @@ GEMINI_MODEL=gemini-2.5-flash-lite
 USDA_FDC_API_KEY=...     # from fdc.nal.usda.gov/api-key-signup.html -- NOT an openFDA key, different agency
 ```
 
-All three are optional — the barcode chain degrades gracefully through OFF → OPF → USDA (skipping whichever isn't configured), and Gemini's absence just means `needs_human` instead of a suggested guess.
+All three are optional — the barcode chain degrades gracefully through OFF → OPF → USDA → UPCitemdb (skipping whichever isn't configured), and Gemini's absence just means `needs_human` instead of a suggested guess.
 
 ## Running it
 
 **Windows, double-click:** `Start Scanner.bat` / `Stop Scanner.bat` at the project root. These wrap `ml/scripts/run_server.ps1` / `stop_server.ps1`, which:
+- generate (or refresh) a self-signed dev HTTPS cert at `ml/cache/tls/` covering `localhost` + this machine's current LAN IP(s) — see `ml/scripts/generate_dev_cert.ps1`; a fresh clone starts with none at all (`ml/cache/` is gitignored), and this step is what makes phone camera access over LAN work with no manual setup. Needs OpenSSL, which it looks for on PATH and then at Git for Windows' bundled copy — if truly neither is found it prints why and moves on, falling back to plain HTTP (fine from the same machine, but a phone's browser will then refuse camera access — `getUserMedia` needs a secure context on a non-localhost origin),
 - kill anything stale already on port 8000,
-- serve over HTTPS using a self-signed cert at `ml/cache/tls/` if present (required for phone camera access over LAN — `getUserMedia` needs a secure context on a non-localhost origin),
 - print the local + LAN URLs and log to `ml/cache/server.{out,err}.log`.
 
 **Manually:**
@@ -113,7 +117,7 @@ cd ml
 pytest
 ```
 
-23 test files: 16 unit (isolated, mocked external calls) + 7 system/e2e (full WebSocket protocol scripted end-to-end via FastAPI's in-process TestClient — no real network, no browser). Every ML_ROOT-derived module is reloaded against a scratch directory per test file (`SCANNER_ML_ROOT` env override) so tests never touch the real `ml/cache/` or `ml/checkpoints/`.
+25 test files: 18 unit (isolated, mocked external calls) + 7 system/e2e (full WebSocket protocol scripted end-to-end via FastAPI's in-process TestClient — no real network, no browser). Every ML_ROOT-derived module is reloaded against a scratch directory per test file (`SCANNER_ML_ROOT` env override) so tests never touch the real `ml/cache/` or `ml/checkpoints/`.
 
 ## The admin console
 

@@ -10,12 +10,10 @@ import os
 import time
 
 import cv2
-import numpy as np
 
-from core.paths import ML_ROOT
-from core.pseudo_label import segment_object, crop_to_mask
+from core.paths import DATA_DIR, ML_ROOT
+from core.pseudo_label import crop_to_mask, segment_object
 
-DATA_DIR = r"C:\Users\basit\Desktop\Project\InventoryManager\Dataset"
 CACHE_DIR = os.path.join(ML_ROOT, "cache", "crops")
 CLASSES = ["Orlik", "Dyushes", "Golden Jubilee", "Vladimir", "Zhigulevskoe"]
 
