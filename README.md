@@ -133,10 +133,3 @@ Debug endpoints beyond the UI: `/debug/api-usage*`, `/debug/frame-log` (rolling 
 
 `esp32-scale/` — HX711 load-cell firmware serving `http://<hostname>.local/weight` as JSON over local WiFi. Tare/calibrate once over serial (`t`, `c<grams>`, `p`); values persist in flash. Not required — the scanner works fine with a manually typed weight or none at all, just with less accuracy.
 
-## Known limitations (as of this commit)
-
-- **Studio-vs-real domain gap**: the Fruits-360-derived classes were trained on white-background studio photos; a live test surfaced real vision misses on countertop lighting/framing for otherwise-known classes (banana, avocado). The bbox-crop step narrows this but doesn't eliminate it — a proper fix is a "deep" partially-unfrozen retrain on a handful of real-condition specimens per class, not yet done.
-- **Confident-wrong short-circuit**: if vision confidently predicts its own negative class (`unknown_other`), that resolves the chain immediately — OCR and Gemini never get consulted even though they already ran on the same frames. Not yet fixed.
-- **Single-process server**: everything (HTTP, WebSocket, barcode/vision/OCR inference) runs on one Python process's event loop. Heavy per-frame CPU work can starve other requests; a client's network drop can occasionally kill the whole accept loop (a Windows/asyncio ProactorEventLoop quirk) rather than just that connection.
-- **No auth** on any endpoint — deliberately deferred, single-instance local deployment only.
-- Full ~15-category bulk pull for packaged/canned goods has been scaffolded (`scripts/seed_category_classes.py`) but not run at scale.
