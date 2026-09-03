@@ -56,7 +56,7 @@ ml/
     resolve.py                   AUTO_ACCEPT / CONFIRM / UNKNOWN decision fusion
     onboard_new_product.py        Pseudo-labeling + weight filtering for a newly taught product
     frame_log.py                   Rolling raw-frame archive (throttled, auto-pruned) for diagnosis
-    dataset.py, model.py, augment.py, video_utils.py   Training-data plumbing
+    dataset.py, model.py, augment.py   Training-data plumbing
   streaming/
     session.py                Session: per-connection state, dispatches to the active mode's controller
     boundary.py                 Dual-trigger item-boundary detection (weight-settle OR visual/barcode change)
