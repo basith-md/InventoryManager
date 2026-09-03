@@ -50,6 +50,7 @@ class Session:
         gemini_fn=None,
         detect_barcodes_fn=None,
         lookup_barcode_fn=None,
+        search_text_fn=None,
         buffer_kwargs: dict | None = None,
         boundary_kwargs: dict | None = None,
         window_lookback_s: float = DEFAULT_WINDOW_LOOKBACK_S,
@@ -88,6 +89,7 @@ class Session:
                 gemini_fn=gemini_fn,
                 detect_barcodes_fn=detect_barcodes_fn,
                 lookup_barcode_fn=lookup_barcode_fn,
+                search_text_fn=search_text_fn,
                 window_lookback_s=window_lookback_s,
             )
         else:
@@ -98,6 +100,7 @@ class Session:
                 gemini_fn=gemini_fn,
                 detect_barcodes_fn=detect_barcodes_fn,
                 lookup_barcode_fn=lookup_barcode_fn,
+                search_text_fn=search_text_fn,
             )
 
     # -- shared surface, both modes -----------------------------------------

@@ -51,6 +51,17 @@ VISUAL_DIFF_THRESHOLD = 18.0   # mean abs pixel diff (0-255 scale) between conse
 # -- coalescing ---------------------------------------------------------------
 COALESCE_WINDOW_S = 1.0
 
+# How long after a boundary event closes a *lone* barcode decode (no
+# accompanying weight settle or visual change in that same tick) is still
+# treated as "the same item that was already announced, its barcode just
+# took a moment longer to become readable" rather than a new placement --
+# see BoundaryDetector._merge_trigger's caller in observe() for why this
+# exists. Deliberately longer than COALESCE_WINDOW_S: coalescing merges
+# triggers that land in the same instant, this bridges the much longer,
+# ordinary delay of a person turning an item over to find its barcode
+# *after* the camera/scale already settled on it.
+BARCODE_GRACE_S = 4.0
+
 
 class SettleDetector:
     """Detects when a stream of weight readings has settled to a new stable
@@ -122,18 +133,23 @@ class BoundaryDetector:
         weight_min_change_g: float = WEIGHT_MIN_CHANGE_G,
         visual_diff_threshold: float = VISUAL_DIFF_THRESHOLD,
         coalesce_window_s: float = COALESCE_WINDOW_S,
+        barcode_grace_s: float = BARCODE_GRACE_S,
         detect_barcodes_fn: Callable[[Any], list[dict]] | None = None,
     ):
         self._settle = SettleDetector(settle_window, settle_tolerance_g)
         self.weight_min_change_g = weight_min_change_g
         self.visual_diff_threshold = visual_diff_threshold
         self.coalesce_window_s = coalesce_window_s
+        self.barcode_grace_s = barcode_grace_s
         self._detect_barcodes = detect_barcodes_fn or bl.detect_barcodes
 
         self._last_announced_weight: float | None = None
         self._prev_frame: Any = None
         self._current_barcode: str | None = None
         self._pending: BoundaryEvent | None = None
+        # Timestamp of the last BoundaryEvent actually returned to the
+        # caller -- see the grace-period check in observe() below.
+        self._last_event_ts: float | None = None
 
     # -- individual trigger checks -------------------------------------------
 
@@ -179,10 +195,39 @@ class BoundaryDetector:
         visual_fired = self._check_visual(frame)
         barcode_hit = self._check_barcode(frame)
 
+        # A barcode decode that arrives ALONE (no weight settle, no visual
+        # change, in this same tick) after a previous boundary event has
+        # already closed is almost always the SAME still-present item whose
+        # barcode simply took longer to become readable (camera focus, the
+        # item needing to be turned to find its label) than the short
+        # coalescing window above allows for -- not a new placement. Left
+        # unguarded, this opened a second BoundaryEvent for one physical
+        # scan: the first (barcode not yet readable) resolving via
+        # vision/OCR/Gemini into the pending tray, the second (barcode now
+        # readable) auto-resolving via barcode -- two ledger-bound entries,
+        # and double the quantity, for a single item. A concurrent weight
+        # or visual trigger is NOT suppressed here -- either is real
+        # evidence something in the scene actually changed (a new item
+        # arriving almost always moves the scale or the frame), so a
+        # genuinely new placement whose barcode happens to be readable
+        # immediately still fires normally.
+        if (
+            barcode_hit is not None
+            and not weight_fired
+            and not visual_fired
+            and self._pending is None
+            and self._last_event_ts is not None
+            and (ts - self._last_event_ts) < self.barcode_grace_s
+        ):
+            barcode_hit = None
+
         if weight_fired or visual_fired or barcode_hit is not None:
             self._merge_trigger(ts, weight_fired, visual_fired, barcode_hit)
 
-        return self._maybe_flush(ts)
+        event = self._maybe_flush(ts)
+        if event is not None:
+            self._last_event_ts = ts
+        return event
 
     def _merge_trigger(self, ts: float, weight_fired: bool, visual_fired: bool, barcode_hit: dict | None) -> None:
         if self._pending is not None and (ts - self._pending.timestamp) <= self.coalesce_window_s:
@@ -218,6 +263,7 @@ class BoundaryDetector:
             return None
         event = self._pending
         self._pending = None
+        self._last_event_ts = event.timestamp if timestamp is None else timestamp
         return event
 
     def window_for(self, event: BoundaryEvent, buffer, lookback_s: float = 3.0):

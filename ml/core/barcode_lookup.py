@@ -17,6 +17,14 @@ lookup_barcode() tries, in order, until one succeeds:
      isn't set. FDC has no dedicated barcode endpoint, so this is a fuzzy
      text search verified after the fact against the candidate's gtinUpc
      field -- see _find_usda_gtin_match()'s docstring.
+  4. UPCitemdb -- last resort, and the only one of the four that isn't
+     food-specific: a general retail barcode database (scraped marketplace
+     listings), so it's what actually catches a barcode that's never going
+     to be in a *food* database because the item isn't food at all (a live
+     test scanned a gaming mouse box; this is what would have identified
+     it instead of burning a slow, costly Gemini vision call on it). Uses
+     the free "trial" endpoint -- no signup/API key needed, rate-limited to
+     roughly 100 lookups/day.
 
 Every source actually tried (i.e. not skipped for lack of config) gets its
 own row in the usage ledger (usage/store.py) via usage.tracking.track_call,
@@ -32,6 +40,7 @@ every successful barcode scan quietly grows the visual model's coverage too.
 """
 from __future__ import annotations
 
+import concurrent.futures
 import json
 import os
 import re
@@ -45,6 +54,15 @@ from pyzbar.pyzbar import decode as zbar_decode
 
 from core.paths import ML_ROOT  # noqa: F401 -- import-time side effect: loads .env before USDA_FDC_API_KEY is read (see _lookup_usda), same fix streaming/gemini_fallback.py needed for GEMINI_API_KEY.
 from usage.tracking import track_call
+
+# One pooled connection per host (OFF, OPF, USDA, UPCitemdb), reused across
+# every lookup for the lifetime of the process -- a fresh requests.get()
+# call pays a new TCP+TLS handshake every single time, which on a scan-heavy
+# session adds up to real, avoidable latency against hosts we hit
+# constantly. Sharing one Session across the ThreadPoolExecutor workers
+# below is safe: urllib3's underlying connection pool is thread-safe, and
+# nothing here mutates the Session's own state (headers/cookies) mid-flight.
+_session = requests.Session()
 
 # Retail product barcodes only -- restricting the symbology set avoids zbar
 # wasting time (and occasionally emitting harmless internal assertion
@@ -65,7 +83,9 @@ HEADERS = {"User-Agent": "SmartInventoryScanner/1.0 (food pantry inventory tool)
 
 OFF_URL = "https://world.openfoodfacts.org/api/v2/product/{barcode}.json"
 OPF_URL = "https://world.openproductsfacts.org/api/v2/product/{barcode}.json"
+OFF_SEARCH_URL = "https://world.openfoodfacts.org/cgi/search.pl"
 USDA_SEARCH_URL = "https://api.nal.usda.gov/fdc/v1/foods/search"
+UPCITEMDB_TRIAL_URL = "https://api.upcitemdb.com/prod/trial/lookup"
 
 
 def detect_barcodes(image_bgr: np.ndarray) -> list[dict]:
@@ -129,18 +149,58 @@ def _simplify_category(categories_tags: list[str]) -> str | None:
     return name.title() if name else None
 
 
+def _specific_category(categories_tags: list[str]) -> str | None:
+    """The deepest well-formed tag in the hierarchy -- e.g. "Potato Crisps"
+    or "Salty Snacks" rather than _simplify_category()'s deliberately broad
+    "Plant Based Foods" for the same product. Exists for a different
+    consumer than _simplify_category(): that one labels VISION TRAINING
+    DATA and weight-profile groupings, where broad is correct on purpose
+    (a live test's docstring rationale: the vision model can't reliably
+    tell apart dozens of hyper-specific snack varieties from a photo, and
+    shouldn't be asked to). This one is for a human reading the resolved
+    item's category in the UI/ledger, where "Plant Based Foods" for a bag
+    of chips was reported as not useful -- a live test scanned Boulder
+    Canyon's "Spicy Green Chili Flavored Kettle Style Potato Chips" and
+    _simplify_category() returned "Plant Based Foods" (true, but so broad
+    it's meaningless next to the exact product name); this returns "Potato
+    Crisps" for the same tag list."""
+    if not categories_tags:
+        return None
+    en_tags = [t for t in categories_tags if t.startswith("en:")]
+    candidates = en_tags if en_tags else categories_tags
+    well_formed = [t for t in candidates if re.fullmatch(r"[a-z]{2}:[a-z0-9]+(-[a-z0-9]+)*", t)]
+    ranked = well_formed if well_formed else candidates
+    if not ranked:
+        return None
+
+    chosen = ranked[-1]  # deepest/most specific -- the opposite end from _simplify_category()
+    name = chosen.split(":", 1)[-1]
+    name = re.sub(r"[-_\s]+", " ", name).strip()
+    return name.title() if name else None
+
+
 def _normalize_off_family_product(barcode: str, product: dict, source: str) -> dict | None:
     """OFF and OPF return the identical product JSON shape (same
     organization/software) -- this is the one normalization shared by both.
     None if the product has no usable name (nothing worth returning even
-    though the API technically found *a* record)."""
+    though the API technically found *a* record).
+
+    Carries both `category` (broad -- vision training / weight-profile use,
+    see _simplify_category()) and `specific_category` (deep -- human-facing
+    display, see _specific_category()) since those two consumers genuinely
+    want different granularity from the same tag list."""
     name = product.get("product_name") or None
     if not name:
         return None
+    categories_tags = product.get("categories_tags", [])
+    brands = product.get("brands") or None
+    brand = brands.split(",")[0].strip() if brands else None
     return {
         "barcode": barcode,
         "name": name,
-        "category": _simplify_category(product.get("categories_tags", [])),
+        "brand": brand,
+        "category": _simplify_category(categories_tags),
+        "specific_category": _specific_category(categories_tags),
         "image_url": product.get("image_url"),
         "off_quantity": product.get("quantity"),
         "source": source,
@@ -154,9 +214,9 @@ def _lookup_off_family(barcode: str, base_url: str, source: str) -> dict | None:
     via track_call, then returns the normalized result dict on a hit or
     None otherwise -- callers never need to know which."""
     with track_call(source, "barcode_lookup", query=barcode, suppress=True) as call:
-        resp = requests.get(
+        resp = _session.get(
             base_url.format(barcode=barcode),
-            params={"fields": "product_name,categories_tags,image_url,quantity"},
+            params={"fields": "product_name,categories_tags,brands,image_url,quantity"},
             headers=HEADERS,
             timeout=OFF_TIMEOUT_S,
         )
@@ -246,7 +306,7 @@ def _lookup_usda(barcode: str) -> dict | None:
             call.mark("not_configured", error_message="USDA_FDC_API_KEY is not set.")
             return None
 
-        resp = requests.get(
+        resp = _session.get(
             USDA_SEARCH_URL,
             params={"query": barcode, "dataType": ["Branded"], "api_key": api_key, "pageSize": 5},
             headers=HEADERS,
@@ -281,22 +341,224 @@ def _lookup_usda(barcode: str) -> dict | None:
     return None
 
 
+def _simplify_upcitemdb_category(category: str | None) -> str | None:
+    """UPCitemdb's `category` field is free text, sometimes a '>'-delimited
+    hierarchy (e.g. "Health & Beauty > Personal Care > ...") contributed by
+    whichever marketplace listing it was scraped from -- inconsistent
+    depth/quality across items, so this just takes the first (broadest,
+    most reliably present) segment. Same "good enough to place it on a
+    shelf, exact identity already came from the barcode itself" bar
+    _simplify_category() applies to Open Food Facts' taxonomy."""
+    if not category:
+        return None
+    first = category.split(">")[0].strip()
+    return first or None
+
+
+def _lookup_upcitemdb(barcode: str) -> dict | None:
+    """General (non-food) UPC/barcode lookup -- the catch-all for whatever
+    OFF/OPF/USDA don't carry, since none of those three are meant to cover
+    electronics, household goods, or anything else that isn't groceries.
+    Uses the free "trial" endpoint: no API key or signup required, but
+    rate-limited (roughly 100 lookups/day, shared across every trial user
+    hitting it from this network) -- fine for a pantry's occasional
+    non-food scan, not meant for high volume. A paid key would need
+    different auth (a `user_key`/`key_type` header pair per UPCitemdb's
+    docs, not just a query param) -- deliberately not wired up here since
+    getting that wrong would fail silently; add it later against the
+    current docs if the trial tier's ceiling actually becomes a problem."""
+    with track_call("upcitemdb", "barcode_lookup", query=barcode, suppress=True) as call:
+        resp = _session.get(
+            UPCITEMDB_TRIAL_URL,
+            params={"upc": barcode},
+            headers=HEADERS,
+            timeout=OFF_TIMEOUT_S,
+        )
+        call.http_status = resp.status_code
+        resp.raise_for_status()
+        data = resp.json()
+
+        code = data.get("code")
+        if code != "OK":
+            # Trial-tier throttling ("OVER_QUOTA_...") and bad-input
+            # responses come back as HTTP 200 with a non-"OK" code, not a
+            # 4xx/5xx -- this is a failed attempt (we don't actually know
+            # whether the source has the product), not a clean "doesn't
+            # have it", so it's tracked as an error, not a miss.
+            call.mark("error", error_message=data.get("message") or f"UPCitemdb returned code={code!r}")
+            return None
+
+        items = data.get("items") or []
+        if not items:
+            call.mark("miss")
+            return None
+
+        item = items[0]
+        name = item.get("title") or item.get("description") or None
+        if not name:
+            call.mark("miss")
+            return None
+
+        images = item.get("images") or []
+        result = {
+            "barcode": barcode,
+            "name": name,
+            "category": _simplify_upcitemdb_category(item.get("category")),
+            "image_url": images[0] if images else None,
+            "off_quantity": None,  # no field here reliably maps to a parseable mass -- see parse_off_quantity_to_grams()'s conservatism note
+            "source": "upcitemdb",
+            "cached_at": time.time(),
+        }
+        call.mark("hit")
+        return result
+
+    return None
+
+
+# A miss/error just isn't cached to disk at all (unlike a hit -- see
+# lookup_barcode()'s cache above): a food-only miss today could become a
+# hit tomorrow as OFF/OPF/USDA's catalogs grow, so it's never treated as a
+# permanent negative. But within a short window, the SAME barcode getting
+# re-detected across nearby boundary events (an item held/re-approached,
+# or -- the case a live test surfaced -- several separate resolution
+# attempts a few seconds/minutes apart for one item that just isn't going
+# to resolve) was re-running the full 4-source external chain from
+# scratch every single time. This process-lifetime, in-memory dict (not
+# persisted -- deliberately short-lived, unlike the hit cache) remembers
+# "already tried and missed" per barcode for RECENT_MISS_WINDOW_S so a
+# repeat within that window skips straight to "still nothing" instead of
+# re-querying every source.
+RECENT_MISS_WINDOW_S = 10.0
+_recent_misses: dict[str, float] = {}
+
+
 def lookup_barcode(barcode: str, use_cache: bool = True) -> dict | None:
     """Local cache -> Open Food Facts -> Open Products Facts -> USDA
-    FoodData Central, trying each live source in turn until one succeeds.
-    Returns None if none of the three has it (caller should fall back to
-    the manual/onboarding flow). See the module docstring for the full
-    rationale and the usage-tracking contract."""
+    FoodData Central -> UPCitemdb. Returns None if none of the four has it
+    (caller should fall back to the manual/onboarding flow, or
+    search_off_by_text() below if OCR read anything usable off the
+    packaging). See the module docstring for the full rationale and the
+    usage-tracking contract, and RECENT_MISS_WINDOW_S above for the
+    short-lived miss dedup.
+
+    OFF and OPF -- both free, unlimited, same organization/software, and
+    the two most likely to actually have a pantry item -- are queried
+    CONCURRENTLY rather than one after another: previously a miss on OFF
+    paid its full timeout before OPF's own timeout even started, which on
+    an item neither source recognizes was the dominant chunk of the actual
+    live complaint that prompted this ("barcode takes really long").
+    Priority is still exact (an OFF hit wins over an OPF hit even if OPF's
+    response lands first) -- concurrency only changes when OPF's request
+    goes out, never whether its result can win.
+
+    USDA and UPCitemdb deliberately stay sequential, each only attempted if
+    every source before it missed, exactly as before: UPCitemdb's free tier
+    is capped at roughly 100 lookups/day (see its own docstring), so firing
+    it alongside USDA "just in case" would mean paying that quota on every
+    scan USDA alone would have answered, not only the ones that genuinely
+    need it.
+    """
     cache = _load_cache()
     if use_cache and barcode in cache:
         return cache[barcode]
 
-    for source_fn in (_lookup_off, _lookup_opf, _lookup_usda):
+    if use_cache:
+        missed_at = _recent_misses.get(barcode)
+        if missed_at is not None and time.time() - missed_at < RECENT_MISS_WINDOW_S:
+            return None
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as executor:
+        off_future = executor.submit(_lookup_off, barcode)
+        opf_future = executor.submit(_lookup_opf, barcode)
+        off_result = off_future.result()
+        opf_result = opf_future.result()
+
+    for result in (off_result, opf_result):
+        if result is not None:
+            cache[barcode] = result
+            _save_cache(cache)
+            _recent_misses.pop(barcode, None)
+            return result
+
+    for source_fn in (_lookup_usda, _lookup_upcitemdb):
         result = source_fn(barcode)
         if result is not None:
             cache[barcode] = result
             _save_cache(cache)
+            _recent_misses.pop(barcode, None)
             return result
+
+    _recent_misses[barcode] = time.time()
+    return None
+
+
+def search_off_by_text(query_text: str, verify_barcode: str | None = None) -> dict | None:
+    """Free-text product search against Open Food Facts, for when a
+    barcode was either undecodable or decoded but not recognized by
+    lookup_barcode()'s four sources, yet OCR still read usable text off
+    the packaging (brand, product name) -- see
+    streaming/parallel_resolve.py's resolution_source="ocr_search" for
+    where this gets called. This is a fuzzier signal than an exact barcode
+    match (a text search can return a similarly-named but wrong product),
+    so a plain hit here should be treated as a suggestion needing a human's
+    confirmation, not auto-accepted.
+
+    The one exception: pass `verify_barcode` (the digits actually decoded
+    off the packaging, even though lookup_barcode() didn't recognize them)
+    and, if any candidate the search turns up carries that exact code in
+    its own `code` field, this returns that candidate with
+    result["verified_by_barcode"] = True -- same verification pattern
+    _find_usda_gtin_match() already uses for USDA. That's no longer a fuzzy
+    text guess: a barcode WAS read, OFF's search index just happens to be
+    where the record for it turned up (its dedicated /product/{barcode}
+    lookup can miss a barcode that a broader search still finds, e.g. under
+    a slightly different stored code), so it's as trustworthy as an
+    ordinary barcode hit and callers may treat it that way.
+    """
+    if not query_text or not query_text.strip():
+        return None
+    with track_call("openfoodfacts", "text_search", query=query_text, suppress=True) as call:
+        resp = _session.get(
+            OFF_SEARCH_URL,
+            params={
+                "search_terms": query_text,
+                "search_simple": 1,
+                "action": "process",
+                "json": 1,
+                "page_size": 5,
+            },
+            headers=HEADERS,
+            timeout=OFF_TIMEOUT_S,
+        )
+        call.http_status = resp.status_code
+        resp.raise_for_status()
+        data = resp.json()
+
+        products = data.get("products") or []
+        if not products:
+            call.mark("miss")
+            return None
+
+        chosen = products[0]
+        verified = False
+        if verify_barcode:
+            target = _normalize_gtin(verify_barcode)
+            for candidate in products:
+                if target and _normalize_gtin(candidate.get("code")) == target:
+                    chosen = candidate
+                    verified = True
+                    break
+
+        result = _normalize_off_family_product(
+            chosen.get("code") or verify_barcode or "", chosen, "openfoodfacts_text_search"
+        )
+        if result is None:
+            call.mark("miss")
+            return None
+        result["verified_by_barcode"] = verified
+
+        call.mark("hit")
+        return result
 
     return None
 
@@ -364,7 +626,7 @@ def fetch_product_image(image_url: str) -> np.ndarray | None:
     if not image_url:
         return None
     try:
-        resp = requests.get(image_url, headers=HEADERS, timeout=OFF_TIMEOUT_S)
+        resp = _session.get(image_url, headers=HEADERS, timeout=OFF_TIMEOUT_S)
         resp.raise_for_status()
     except requests.RequestException:
         return None

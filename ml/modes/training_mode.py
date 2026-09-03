@@ -39,12 +39,14 @@ class TrainingModeController:
         gemini_fn=None,
         detect_barcodes_fn=None,
         lookup_barcode_fn=None,
+        search_text_fn=None,
     ):
         self.classifier = classifier
         self.category_list = category_list
         self.gemini_fn = gemini_fn
         self.detect_barcodes_fn = detect_barcodes_fn
         self.lookup_barcode_fn = lookup_barcode_fn
+        self.search_text_fn = search_text_fn
 
         self.naming_result: ChainResult | None = None
         self.class_name: str | None = None
@@ -65,6 +67,7 @@ class TrainingModeController:
             gemini_fn=self.gemini_fn,
             detect_barcodes_fn=self.detect_barcodes_fn,
             lookup_barcode_fn=self.lookup_barcode_fn,
+            search_text_fn=self.search_text_fn,
         )
         self.naming_result = chain_result
         if chain_result.status == "resolved":

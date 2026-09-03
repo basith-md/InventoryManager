@@ -175,16 +175,28 @@ def current_stock_for(class_name: str, db_path: str = DB_PATH) -> int:
 def all_events(
     limit: int | None = None,
     station_id: str | None = None,
+    class_name: str | None = None,
+    event_type: str | None = None,
     db_path: str = DB_PATH,
 ) -> list[InventoryEvent]:
-    """Most-recent-first, optionally filtered by station and/or capped to the
-    most recent `limit` rows. Used for the CSV audit export and any UI that
-    wants the raw ledger rather than the derived stock totals."""
+    """Most-recent-first, optionally filtered by station/class/event type
+    and/or capped to the most recent `limit` rows. Used for the CSV audit
+    export and any UI that wants the raw ledger rather than the derived
+    stock totals -- e.g. the admin console's activity log."""
     query = "SELECT id, timestamp, station_id, class_name, barcode, event_type, quantity, weight_g, source, confidence FROM inventory_events"
+    conditions = []
     params: list = []
     if station_id is not None:
-        query += " WHERE station_id = ?"
+        conditions.append("station_id = ?")
         params.append(station_id)
+    if class_name is not None:
+        conditions.append("class_name = ?")
+        params.append(class_name)
+    if event_type is not None:
+        conditions.append("event_type = ?")
+        params.append(event_type)
+    if conditions:
+        query += " WHERE " + " AND ".join(conditions)
     query += " ORDER BY id DESC"
     if limit is not None:
         query += " LIMIT ?"
@@ -211,3 +223,23 @@ def all_events(
         )
         for row in rows
     ]
+
+
+def delete_events_before(cutoff_timestamp: float, db_path: str = DB_PATH) -> int:
+    """Permanently remove every ledger row with timestamp < cutoff_timestamp.
+
+    This is a deliberate, explicit exception to the append-only design this
+    whole module's docstring argues for -- a real DELETE, not another
+    INSERT. It exists as an admin/dev utility for clearing out old test/
+    junk data (a live test session generated a lot of it: repeated scans of
+    a test object, manual test check-ins/outs) so the ledger can be reset
+    to a clean starting point, NOT as something any normal scan/check-in/
+    check-out flow calls -- nothing else in this codebase ever deletes a
+    row. Returns the number of rows actually removed."""
+    conn = _connect(db_path)
+    try:
+        cur = conn.execute("DELETE FROM inventory_events WHERE timestamp < ?", (cutoff_timestamp,))
+        conn.commit()
+        return cur.rowcount
+    finally:
+        conn.close()

@@ -109,6 +109,44 @@ def test_resolve_product_prefers_class_with_plausible_weight(scratch_ml_root):
     assert result.top_class == "apple"
 
 
+def test_confident_unknown_other_never_auto_accepts(scratch_ml_root):
+    """A live test showed the vision model confidently (0.95+) landing on
+    "unknown_other" for an actual held item -- without this guard that's a
+    normal AUTO_ACCEPT, and streaming/resolution_chain.py commits it
+    straight to the ledger as a class that means "I don't recognize this".
+    Must degrade to UNKNOWN so the chain falls through to barcode/OCR/
+    Gemini/a human instead."""
+    from core.resolve import resolve_product
+
+    vision_probs = {"unknown_other": 0.97, "apple": 0.02, "banana": 0.01}
+    result = resolve_product(vision_probs, grams=None, profiles={})
+
+    assert result.decision == "UNKNOWN"
+    assert result.top_class == "unknown_other"  # still reported -- just never auto-committed
+
+
+def test_confident_background_never_auto_accepts(scratch_ml_root):
+    from core.resolve import resolve_product
+
+    vision_probs = {"background": 0.99, "apple": 0.01}
+    result = resolve_product(vision_probs, grams=None, profiles={})
+
+    assert result.decision == "UNKNOWN"
+
+
+def test_moderately_confident_unknown_other_also_stays_unknown_not_confirm(scratch_ml_root):
+    """Below AUTO_ACCEPT but above CONFIRM_THRESHOLD -- a real product at
+    this confidence would get CONFIRM (show it, let a human tap yes); the
+    negative class must still degrade all the way to UNKNOWN, not CONFIRM
+    "is this unknown_other?" at a human."""
+    from core.resolve import resolve_product
+
+    vision_probs = {"unknown_other": 0.65, "apple": 0.35}
+    result = resolve_product(vision_probs, grams=None, profiles={})
+
+    assert result.decision == "UNKNOWN"
+
+
 def test_class_stats_return_type_has_named_fields(scratch_ml_root):
     """Guard against a silent regression in the WeightStats shape that every
     caller (api/server.py, onboard_new_product.py, seed scripts) relies on

@@ -43,6 +43,34 @@ def test_ignores_specks_smaller_than_min_area_frac():
     assert ob.detect_bbox(frame) is None
 
 
+def test_ignores_a_contour_spanning_nearly_the_whole_frame():
+    """Cluttered background / uneven lighting can bridge edges (via the
+    dilation step) into one blob spanning almost the entire frame -- a live
+    test surfaced this as the overlay showing a box covering the whole
+    screen. That's noise, not a real detection, and should degrade to "no
+    box" same as a too-small speck does."""
+    h, w = 200, 300
+    frame = _blank_frame(h=h, w=w, value=210)
+    # A "frame" (rectangle outline near the image border) with a thick
+    # stroke -- after dilation this reliably bridges into one contour
+    # covering nearly the whole image, without relying on any single
+    # object being literally frame-filling.
+    cv2.rectangle(frame, (2, 2), (w - 3, h - 3), (20, 20, 20), thickness=6)
+
+    assert ob.detect_bbox(frame) is None
+
+
+def test_accepts_a_contour_within_max_area_frac():
+    # A large-but-legitimate object (well under max_area_frac, but still
+    # clearly bigger than a speck) should still be detected -- the cap
+    # guards against near-total-frame blobs, not merely large ones.
+    frame = _frame_with_square(h=200, w=300, x0=20, y0=20, size=150)  # ~37.5% of the frame
+
+    bbox = ob.detect_bbox(frame)
+
+    assert bbox is not None
+
+
 def test_bbox_stays_within_frame_bounds():
     # Square is near the corner (not flush at 0,0 -- a shape touching the
     # frame edge has no gradient on that side for Canny to find, which is a

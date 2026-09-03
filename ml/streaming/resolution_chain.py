@@ -37,7 +37,7 @@ The chain:
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from core import weight_profile as wp
 from core.paths import ML_ROOT
@@ -96,6 +96,12 @@ class ChainResult:
     parallel_result: ParallelResolveResult | None = None
     gemini_guess: dict | None = None
     gemini_error: str | None = None
+    # Human-readable step log for the whole chain (barcode attempt -> OCR ->
+    # vision -> Gemini, whichever steps actually ran) -- starts as a copy of
+    # parallel_result.trace, with the Gemini step (if reached) appended.
+    # Exists so a UI can show "what did the backend actually do" for this
+    # one item without reaching into every sub-result's internals itself.
+    trace: list[str] = field(default_factory=list)
 
 
 def run_naming_chain(
@@ -109,6 +115,7 @@ def run_naming_chain(
     lookup_barcode_fn=None,
     extract_ocr_fn=None,
     detect_bbox_fn=None,
+    search_text_fn=None,
 ) -> ChainResult:
     """Run the shared barcode -> vision -> Gemini chain over one item's
     frames. `weight_g` should already be a *per-unit* weight (the same
@@ -129,11 +136,22 @@ def run_naming_chain(
         extract_ocr_fn=extract_ocr_fn,
         category_list=cats,
         detect_bbox_fn=detect_bbox_fn,
+        search_text_fn=search_text_fn,
     )
+
+    trace = list(parallel.trace)
 
     if parallel.resolution_source == "barcode":
         product = parallel.barcode_product or {}
-        class_name = slugify(product.get("category") or product.get("name") or "unknown_item")
+        # A barcode match already IS exact-SKU identity -- unlike the vision
+        # fallback path, there's no reason to settle for the deliberately
+        # broad `category` (see core.barcode_lookup._simplify_category's
+        # docstring: that one exists for vision-training/weight-profile
+        # grouping, not for naming the actual item). `name` is the real
+        # product name and wins here; `specific_category` (deeper than
+        # `category`, e.g. "Potato Crisps" vs "Plant Based Foods" for the
+        # same product) is the fallback if a source has no name at all.
+        class_name = slugify(product.get("name") or product.get("specific_category") or product.get("category") or "unknown_item")
         return ChainResult(
             status=STATUS_RESOLVED,
             source="barcode",
@@ -142,6 +160,30 @@ def run_naming_chain(
             barcode=product.get("barcode"),
             barcode_product=product,
             parallel_result=parallel,
+            trace=trace,
+        )
+
+    if parallel.resolution_source == "ocr_search":
+        # search_off_by_text() already decided verified vs. not (see its
+        # own docstring); a verified hit is exactly as trustworthy as a
+        # normal barcode match -- source="barcode" here so it gets the
+        # same auto-resolve treatment AND the same onboarding side effects
+        # (modes/online_mode.py's _finalize_item gates both on
+        # chain_result.source == "barcode"). An unverified hit is a real
+        # product-database match but still just a fuzzy text search, so it
+        # needs a human tap like any other guess.
+        product = parallel.ocr_search_product or {}
+        verified = bool(product.get("verified_by_barcode"))
+        class_name = slugify(product.get("name") or product.get("specific_category") or product.get("category") or "unknown_item")
+        return ChainResult(
+            status=STATUS_RESOLVED if verified else STATUS_NEEDS_CONFIRM,
+            source="barcode" if verified else "ocr_search",
+            class_name=class_name,
+            confidence=parallel.confidence,
+            barcode=product.get("barcode") if verified else None,
+            barcode_product=product if verified else None,
+            parallel_result=parallel,
+            trace=trace,
         )
 
     if parallel.resolution_source == "vision" and parallel.vision_result.decision == "AUTO_ACCEPT":
@@ -151,6 +193,7 @@ def run_naming_chain(
             class_name=parallel.vision_result.top_class,
             confidence=parallel.vision_result.confidence,
             parallel_result=parallel,
+            trace=trace,
         )
 
     if parallel.resolution_source == "vision" and parallel.vision_result.decision == "CONFIRM":
@@ -160,6 +203,7 @@ def run_naming_chain(
             class_name=parallel.vision_result.top_class,
             confidence=parallel.vision_result.confidence,
             parallel_result=parallel,
+            trace=trace,
         )
 
     # Vision came back UNKNOWN (or found no barcode-recognized item at
@@ -170,12 +214,14 @@ def run_naming_chain(
     # identical to the classifier, but their labels don't.
     if parallel.ocr_match is not None:
         ocr_class, ocr_score = parallel.ocr_match
+        trace.append(f"Using OCR text match {ocr_class!r} as a suggestion -- needs a human tap to confirm.")
         return ChainResult(
             status=STATUS_NEEDS_CONFIRM,
             source="ocr",
             class_name=ocr_class,
             confidence=ocr_score,
             parallel_result=parallel,
+            trace=trace,
         )
 
     # Nothing local resolved it -- last resort: Gemini, constrained to the
@@ -183,26 +229,43 @@ def run_naming_chain(
     # above) passed along as a free hint since it cost nothing extra.
     # Never auto-committed.
     if not frames:
+        trace.append("No frames available -- cannot even try Gemini.")
         return ChainResult(
             status=STATUS_NEEDS_HUMAN,
             source="none",
             parallel_result=parallel,
             gemini_error="No frames available to attempt identification.",
+            trace=trace,
         )
 
     gemini_fn = gemini_fn or gf.identify_item
 
+    sample_n = min(len(frames), gf.MAX_FRAMES)
+    ocr_hint = parallel.ocr_lines or None
+    trace.append(
+        f"Sending {sample_n} frame(s) to Gemini -- constrained to {len(cats)} known "
+        f"categor{'y' if len(cats) == 1 else 'ies'}, weight={weight_g!r}, "
+        + (f"OCR hint: {', '.join(ocr_hint[:5])}{', ...' if len(ocr_hint) > 5 else ''}." if ocr_hint else "no OCR hint.")
+    )
+
     try:
-        guess = gemini_fn(frames, cats, weight_g=weight_g, ocr_text=parallel.ocr_lines or None)
+        guess = gemini_fn(frames, cats, weight_g=weight_g, ocr_text=ocr_hint)
     except gf.GeminiNotConfiguredError as e:
-        return ChainResult(status=STATUS_NEEDS_HUMAN, source="none", parallel_result=parallel, gemini_error=str(e))
+        trace.append(f"Gemini unavailable: {e}")
+        return ChainResult(status=STATUS_NEEDS_HUMAN, source="none", parallel_result=parallel, gemini_error=str(e), trace=trace)
     except (gf.GeminiRequestError, gf.GeminiResponseError) as e:
-        return ChainResult(status=STATUS_NEEDS_HUMAN, source="none", parallel_result=parallel, gemini_error=str(e))
+        trace.append(f"Gemini call failed: {e}")
+        return ChainResult(status=STATUS_NEEDS_HUMAN, source="none", parallel_result=parallel, gemini_error=str(e), trace=trace)
 
     if not guess:
-        return ChainResult(status=STATUS_NEEDS_HUMAN, source="none", parallel_result=parallel)
+        trace.append("Gemini returned no usable guess.")
+        return ChainResult(status=STATUS_NEEDS_HUMAN, source="none", parallel_result=parallel, trace=trace)
 
     confidence = _GEMINI_CONFIDENCE_MAP.get(str(guess.get("confidence") or "").lower(), 0.0)
+    trace.append(
+        f"Gemini suggested {guess.get('category')!r} (specific guess: {guess.get('specific_guess')!r}, "
+        f"stated confidence: {guess.get('confidence')!r}) -- needs a human tap to confirm."
+    )
     return ChainResult(
         status=STATUS_NEEDS_CONFIRM,
         source="gemini",
@@ -210,4 +273,5 @@ def run_naming_chain(
         confidence=confidence,
         parallel_result=parallel,
         gemini_guess=guess,
+        trace=trace,
     )

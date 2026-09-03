@@ -171,6 +171,59 @@ def test_export_csv_contains_full_ledger(api_client):
     assert "pasta_box" in class_names_in_export
 
 
+def test_events_endpoint_returns_recent_rows_most_recent_first(api_client):
+    api_client.post(
+        "/inventory/check-in",
+        json={"class_name": "events_test_item", "quantity": 3, "station_id": "front-desk"},
+    )
+    api_client.post(
+        "/inventory/check-out",
+        json={"class_name": "events_test_item", "quantity": 1, "station_id": "front-desk"},
+    )
+
+    resp = api_client.get("/inventory/events?class_name=events_test_item")
+    assert resp.status_code == 200
+    rows = resp.json()
+    assert len(rows) == 2
+    assert rows[0]["event_type"] == "check_out"
+    assert rows[1]["event_type"] == "check_in"
+    assert rows[0]["current_stock"] == 2
+
+
+def test_events_endpoint_filters_by_event_type_and_station(api_client):
+    api_client.post(
+        "/inventory/check-in",
+        json={"class_name": "filter_test_item", "quantity": 5, "station_id": "station-x"},
+    )
+    api_client.post(
+        "/inventory/check-out",
+        json={"class_name": "filter_test_item", "quantity": 2, "station_id": "station-y"},
+    )
+
+    check_ins = api_client.get("/inventory/events?class_name=filter_test_item&event_type=check_in").json()
+    assert len(check_ins) == 1
+    assert check_ins[0]["station_id"] == "station-x"
+
+    station_y = api_client.get("/inventory/events?class_name=filter_test_item&station_id=station-y").json()
+    assert len(station_y) == 1
+    assert station_y[0]["event_type"] == "check_out"
+
+
+def test_events_endpoint_respects_limit_and_rejects_bad_event_type(api_client):
+    for _ in range(3):
+        api_client.post(
+            "/inventory/check-in",
+            json={"class_name": "limit_test_item", "quantity": 1, "station_id": "front-desk"},
+        )
+
+    resp = api_client.get("/inventory/events?class_name=limit_test_item&limit=2")
+    assert resp.status_code == 200
+    assert len(resp.json()) == 2
+
+    bad = api_client.get("/inventory/events?event_type=not_a_real_type")
+    assert bad.status_code == 400
+
+
 def test_current_csv_matches_current_json(api_client):
     api_client.post(
         "/inventory/check-in",
@@ -191,3 +244,46 @@ def test_current_csv_matches_current_json(api_client):
     csv_stock = {row[0]: int(row[1]) for row in data_rows}
     assert csv_stock == json_resp.json()
     assert csv_stock["oats_canister"] == 3
+
+
+# -- purge-before: deliberately last in this file. api_client is module-
+# scoped (one shared ledger across every test above), and this is the one
+# endpoint in the whole API that actually deletes rows -- running it earlier
+# would destroy fixture data later tests in this file still depend on.
+
+def test_purge_before_ancient_cutoff_deletes_nothing(api_client):
+    """Every row in this module's shared ledger was created "just now"
+    during this test run -- a cutoff from 1970 should match none of them.
+    Safe to run without disturbing other tests' data."""
+    resp = api_client.post("/inventory/purge-before", json={"before_timestamp": 1.0})
+    assert resp.status_code == 200
+    assert resp.json() == {"deleted": 0}
+
+
+def test_purge_before_actually_deletes_old_rows_only(api_client):
+    import inventory.store as store_mod
+    from inventory.models import InventoryEvent
+
+    # A genuinely old row, inserted directly (the API always stamps
+    # check-in/check-out with time.time(), so there's no HTTP-level way to
+    # create one this old) -- and a fresh one via the real API, to prove
+    # the cutoff is selective, not "delete everything".
+    store_mod.append_event(InventoryEvent(
+        station_id="front-desk", class_name="ancient_item", event_type="check_in", quantity=1, timestamp=100.0,
+    ))
+    api_client.post(
+        "/inventory/check-in",
+        json={"class_name": "fresh_item", "quantity": 1, "station_id": "front-desk"},
+    )
+
+    cutoff = 200.0  # after the ancient row, long before "now"
+    resp = api_client.post("/inventory/purge-before", json={"before_timestamp": cutoff})
+    assert resp.status_code == 200
+    assert resp.json()["deleted"] >= 1  # at least ancient_item -- other tests' fixture data is all from "now"
+
+    stock = api_client.get("/inventory/current").json()
+    assert "ancient_item" not in stock
+    assert stock.get("fresh_item") == 1  # untouched -- created after the cutoff
+    # Unrelated data from earlier tests in this module survives too --
+    # everything else here was created during this same test run.
+    assert "oats_canister" in stock

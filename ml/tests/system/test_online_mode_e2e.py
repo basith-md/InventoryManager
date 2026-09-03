@@ -102,7 +102,11 @@ def test_online_mode_single_item_barcode_match_writes_one_event(
     results = session.get_results_feed()
     assert len(results) == 1
     item = results[0]
-    assert item.class_name == slugify("Canned Vegetables")
+    # class_name is the exact product name, not the (deliberately broad,
+    # vision-training-only) category -- see resolution_chain.py's barcode
+    # branch: a barcode already IS exact-SKU identity, so it should say
+    # what the product actually is, not settle for its shelf grouping.
+    assert item.class_name == slugify("Canned Green Beans")
     assert item.source == "barcode_match"
     assert item.auto is True
     assert item.quantity == 1
@@ -115,9 +119,55 @@ def test_online_mode_single_item_barcode_match_writes_one_event(
     events = inv_store.all_events()
     assert len(events) == 1
     assert events[0].event_type == "check_in"
-    assert events[0].class_name == slugify("Canned Vegetables")
+    assert events[0].class_name == slugify("Canned Green Beans")
     assert events[0].quantity == 1
     assert events[0].barcode == "1111111111111"
+
+
+def test_online_mode_barcode_falls_back_to_specific_category_when_no_name(
+    scratch_ml_root, fake_frame, fake_classifier
+):
+    """None of the four real barcode sources actually return a product
+    without a name (OFF/OPF/USDA/UPCitemdb all treat a missing name as a
+    miss) -- but the fallback chain in resolution_chain.py's barcode branch
+    (name -> specific_category -> category -> "unknown_item") should still
+    behave correctly if a source ever did, rather than silently landing on
+    the broad category as its only option."""
+    inv_store, _ = _reload_ml_modules()
+    from streaming.resolution_chain import slugify
+    from streaming.session import Session
+
+    classifier = fake_classifier(classes=["apple", "banana"], fixed_probs={"apple": 0.5, "banana": 0.5})
+
+    def detect_barcodes(frame):
+        return [{"type": "EAN13", "data": "3333333333333"}]
+
+    def lookup_barcode(barcode, use_cache=True):
+        return {
+            "barcode": barcode,
+            "category": "Plant Based Foods",
+            "specific_category": "Potato Crisps",
+        }  # no "name" -- the fallback case
+
+    session = Session(
+        mode="online",
+        classifier=classifier,
+        station_id="station-1",
+        direction="check_in",
+        detect_barcodes_fn=detect_barcodes,
+        lookup_barcode_fn=lookup_barcode,
+        boundary_kwargs={"coalesce_window_s": 1.0, "detect_barcodes_fn": detect_barcodes},
+    )
+
+    ts = 0.0
+    for _ in range(3):
+        session.push_frame(fake_frame, weight_g=None, timestamp=ts)
+        ts += 0.1
+    session.push_frame(fake_frame, weight_g=None, timestamp=ts + 2.0)
+
+    results = session.get_results_feed()
+    assert len(results) == 1
+    assert results[0].class_name == slugify("Potato Crisps")  # specific_category, not the broad category
 
 
 def test_online_mode_second_item_frames_accepted_while_first_pending(
@@ -200,7 +250,7 @@ def test_online_mode_second_item_frames_accepted_while_first_pending(
     assert len(results) == 1
     assert results[0].source == "barcode_match"
     assert results[0].auto is True
-    assert results[0].class_name == slugify("Canned Vegetables")
+    assert results[0].class_name == slugify("Canned Corn")  # exact product name, not the broad category
 
     events = inv_store.all_events()
     assert len(events) == 1  # only item 2 has committed a ledger row so far
@@ -334,7 +384,12 @@ def test_online_mode_barcode_match_with_parseable_off_quantity_adds_weight_sampl
 
     results = session.get_results_feed()
     assert len(results) == 1
-    assert results[0].class_name == slugify("canned-beans")
+    # The ledger's class_name is the exact product name now (see
+    # resolution_chain.py's barcode branch); the weight profile below is
+    # still correctly keyed by the broad category -- that grouping is
+    # deliberate and unrelated to this change (see online_mode.py's
+    # training_label split).
+    assert results[0].class_name == slugify("Test Canned Beans")
     assert results[0].source == "barcode_match"
 
     profiles = wp.load_profiles()

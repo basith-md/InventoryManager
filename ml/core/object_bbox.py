@@ -25,17 +25,48 @@ import numpy as np
 # (a shadow edge, a glare speck) rather than the object itself.
 MIN_AREA_FRAC = 0.03
 
+# A contour larger than this fraction of the frame is ALSO treated as noise,
+# just the opposite failure mode: the 7x7 dilation below is aggressive
+# enough that a cluttered background, uneven lighting, or a shadow/table
+# edge crossing the frame can bridge otherwise-separate edges into one
+# giant blob spanning nearly the whole scene -- a live test surfaced
+# exactly this (the live overlay showing a box covering the entire
+# screen). That's almost never a real "the object fills the frame" case at
+# normal scanning distance, and confidently drawing/cropping to it is
+# worse than finding nothing: crop_to_bbox() on a near-full-frame box
+# doesn't actually exclude the clutter it was meant to, while a human
+# watching the overlay reads a full-screen box as "it sees the item"
+# when it really just saw noise.
+#
+# First attempt at this used 0.92 -- too generous: a second live test still
+# showed a full-screen box, meaning the noise contour was landing somewhere
+# in the 55-92% range, not literally ~100%. 0.55 is deliberately
+# conservative -- an item actually held up for scanning at a normal
+# distance has visible background/countertop around it and shouldn't need
+# anywhere near half the frame; if a genuinely large item needs more,
+# that's a case to loosen this for deliberately, not a default to guess
+# generously at.
+MAX_AREA_FRAC = 0.55
+
 # Extra room added around the detected contour's bounding rect so a crop
 # doesn't clip the object's edge (barcode/label text often sits right at
 # an item's silhouette boundary).
 MARGIN_FRAC = 0.08
 
 
-def detect_bbox(frame_bgr: np.ndarray, min_area_frac: float = MIN_AREA_FRAC, margin_frac: float = MARGIN_FRAC) -> tuple[int, int, int, int] | None:
+def detect_bbox(
+    frame_bgr: np.ndarray,
+    min_area_frac: float = MIN_AREA_FRAC,
+    margin_frac: float = MARGIN_FRAC,
+    max_area_frac: float = MAX_AREA_FRAC,
+) -> tuple[int, int, int, int] | None:
     """Return (x0, y0, x1, y1) in `frame_bgr`'s own pixel coordinates, or
-    None if nothing large enough was found (empty scene, or the object
-    hasn't been placed yet). Never raises -- a failed detection here should
-    just mean "no box this frame", not break the caller."""
+    None if nothing usable was found: an empty scene / object not placed
+    yet (too small, see min_area_frac), or the detected contour is
+    suspiciously close to the whole frame (background/clutter bridged into
+    one blob, see max_area_frac -- MAX_AREA_FRAC's docstring). Never
+    raises -- a failed detection here should just mean "no box this
+    frame", not break the caller."""
     try:
         h, w = frame_bgr.shape[:2]
         gray = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2GRAY)
@@ -50,7 +81,8 @@ def detect_bbox(frame_bgr: np.ndarray, min_area_frac: float = MIN_AREA_FRAC, mar
         return None
 
     largest = max(contours, key=cv2.contourArea)
-    if cv2.contourArea(largest) < min_area_frac * h * w:
+    area = cv2.contourArea(largest)
+    if area < min_area_frac * h * w or area > max_area_frac * h * w:
         return None
 
     x, y, bw, bh = cv2.boundingRect(largest)

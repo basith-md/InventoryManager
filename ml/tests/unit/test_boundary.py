@@ -152,6 +152,109 @@ def test_same_barcode_seen_again_does_not_retrigger():
     assert det.flush() is None
 
 
+# -- BoundaryDetector: barcode grace period after a prior event ---------------
+# Regression coverage for a real duplicate-item bug: an item placed with its
+# barcode not yet readable (angle/focus) settled its own boundary event via
+# weight/vision first; the barcode then became readable a moment later and,
+# unguarded, opened a SECOND boundary event for the very same still-present
+# item -- one physical scan producing two ledger-bound resolutions (one via
+# Gemini/vision, one via barcode), doubling the recorded quantity.
+
+def test_late_solo_barcode_after_recent_event_is_suppressed():
+    frame = _gray(100)
+    seen = {"first": True}
+
+    def fake_detect(f):
+        if seen["first"]:
+            return []  # barcode not readable yet during the first event's window
+        return [{"type": "EAN13", "data": "0123456789012"}]
+
+    det = BoundaryDetector(
+        settle_window=3, settle_tolerance_g=2.0, weight_min_change_g=10.0,
+        visual_diff_threshold=18.0, coalesce_window_s=1.0, detect_barcodes_fn=fake_detect,
+    )
+
+    # First event: weight settles on the item, no barcode visible yet.
+    ts = 0.0
+    for w in [200.0, 201.0, 199.0]:
+        det.observe(frame=frame, weight_g=w, timestamp=ts)
+        ts += 0.1
+    first = det.observe(frame=frame, weight_g=199.0, timestamp=ts + 2.0)
+    assert first is not None and first.triggers == ["weight"]
+
+    seen["first"] = False  # barcode becomes readable shortly after
+    # Same weight (no settle re-trigger), same static frame (no visual
+    # diff) -- just the barcode catching up, well within the grace window.
+    ev = det.observe(frame=frame, weight_g=199.0, timestamp=ts + 2.5)
+    assert ev is None
+    assert det.flush() is None  # nothing pending -- correctly suppressed, not just delayed
+
+
+def test_barcode_after_grace_window_elapses_still_fires():
+    frame = _gray(100)
+    seen = {"first": True}
+
+    def fake_detect(f):
+        if seen["first"]:
+            return []
+        return [{"type": "EAN13", "data": "0123456789012"}]
+
+    det = BoundaryDetector(
+        settle_window=3, settle_tolerance_g=2.0, weight_min_change_g=10.0,
+        visual_diff_threshold=18.0, coalesce_window_s=1.0, barcode_grace_s=4.0,
+        detect_barcodes_fn=fake_detect,
+    )
+
+    ts = 0.0
+    for w in [200.0, 201.0, 199.0]:
+        det.observe(frame=frame, weight_g=w, timestamp=ts)
+        ts += 0.1
+    first = det.observe(frame=frame, weight_g=199.0, timestamp=ts + 2.0)
+    assert first is not None
+
+    seen["first"] = False
+    # Well past the grace window -- a genuinely new item is plausible here,
+    # so the barcode is trusted again.
+    ev = det.observe(frame=frame, weight_g=199.0, timestamp=ts + 10.0)
+    assert ev is None  # still inside its own coalescing window
+    flushed = det.flush()
+    assert flushed is not None
+    assert flushed.triggers == ["barcode"]
+
+
+def test_barcode_with_concurrent_visual_change_is_not_suppressed():
+    """A barcode arriving alongside a real visual change (a plausible new
+    placement, not just the same item's label catching up) must still fire,
+    even inside the grace window."""
+    frame_a = _gray(50)
+    frame_b = _gray(220)
+    seen = {"first": True}
+
+    def fake_detect(f):
+        if seen["first"]:
+            return []
+        return [{"type": "EAN13", "data": "0123456789012"}]
+
+    det = BoundaryDetector(
+        settle_window=3, settle_tolerance_g=2.0, weight_min_change_g=10.0,
+        visual_diff_threshold=18.0, coalesce_window_s=1.0, detect_barcodes_fn=fake_detect,
+    )
+
+    ts = 0.0
+    for w in [200.0, 201.0, 199.0]:
+        det.observe(frame=frame_a, weight_g=w, timestamp=ts)
+        ts += 0.1
+    first = det.observe(frame=frame_a, weight_g=199.0, timestamp=ts + 2.0)
+    assert first is not None
+
+    seen["first"] = False
+    ev = det.observe(frame=frame_b, weight_g=199.0, timestamp=ts + 2.5)
+    assert ev is None  # inside its own coalescing window
+    flushed = det.flush()
+    assert flushed is not None
+    assert set(flushed.triggers) == {"visual", "barcode"}
+
+
 # -- BoundaryDetector: coalescing --------------------------------------------
 
 def test_both_triggers_close_together_coalesce_into_one_event():

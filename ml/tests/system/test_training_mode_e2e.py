@@ -75,7 +75,7 @@ def test_training_mode_naming_chain_resolves_via_barcode(scratch_ml_root, fake_f
 
     assert chain_result.status == "resolved"
     assert chain_result.source == "barcode"
-    assert chain_result.class_name == slugify("Canned Vegetables")
+    assert chain_result.class_name == slugify("Canned Peas")  # exact product name, not the broad category
     assert session.get_naming_suggestion() is chain_result
 
 

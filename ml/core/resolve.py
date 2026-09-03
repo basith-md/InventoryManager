@@ -21,6 +21,19 @@ from core.quantity import QuantityResult, resolve_quantity
 AUTO_ACCEPT_THRESHOLD = 0.85
 CONFIRM_THRESHOLD = 0.50
 
+# The vision model's own "I don't recognize this" classes -- confidently
+# predicting one of these is not the same as confidently recognizing a real
+# product, and must never AUTO_ACCEPT or even CONFIRM. A live test showed
+# the model repeatedly, confidently (0.95+) landing on "unknown_other" for
+# an actual held item; without this guard that reads as a normal AUTO_ACCEPT
+# and streaming/resolution_chain.py commits it straight to the inventory
+# ledger as a class literally named "I don't know what this is" -- silently
+# polluting stock counts instead of falling through to barcode/OCR/Gemini or
+# asking a human, exactly the cases these classes exist to hand off to.
+# Not importing core.dataset.BACKGROUND_CLASS here: that module pulls in
+# torch/training-only dependencies this live-serving hot path shouldn't need.
+NEGATIVE_CLASSES = frozenset({"unknown_other", "background"})
+
 
 @dataclass
 class Resolution:
@@ -51,7 +64,9 @@ def resolve_product(vision_probs: dict, grams: float | None, profiles: dict | No
     ranked = sorted(fused.items(), key=lambda kv: kv[1], reverse=True)
     top_class, top_conf = ranked[0] if ranked else (None, 0.0)
 
-    if top_conf >= AUTO_ACCEPT_THRESHOLD:
+    if top_class in NEGATIVE_CLASSES:
+        decision = "UNKNOWN"
+    elif top_conf >= AUTO_ACCEPT_THRESHOLD:
         decision = "AUTO_ACCEPT"
     elif top_conf >= CONFIRM_THRESHOLD:
         decision = "CONFIRM"

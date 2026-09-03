@@ -47,6 +47,7 @@ DEFAULT_WINDOW_LOOKBACK_S = 3.0
 _SOURCE_LABELS = {
     "barcode": "barcode_match",
     "ocr": "ocr_confirmed",
+    "ocr_search": "ocr_search_confirmed",
     "gemini": "gemini_confirmed",
     "none": "human_manual",
 }
@@ -136,6 +137,7 @@ class ResolvedItem:
     quantity_detail: QuantityResult | None
     onboarded: bool
     resolved_at: float = field(default_factory=time.time)
+    trace: list = field(default_factory=list)  # ChainResult.trace -- what the backend actually did for this item
 
 
 class OnlineModeController:
@@ -146,6 +148,7 @@ class OnlineModeController:
         gemini_fn=None,
         detect_barcodes_fn=None,
         lookup_barcode_fn=None,
+        search_text_fn=None,
         window_lookback_s: float = DEFAULT_WINDOW_LOOKBACK_S,
     ):
         self.classifier = classifier
@@ -153,6 +156,7 @@ class OnlineModeController:
         self.gemini_fn = gemini_fn
         self.detect_barcodes_fn = detect_barcodes_fn
         self.lookup_barcode_fn = lookup_barcode_fn
+        self.search_text_fn = search_text_fn
         self.window_lookback_s = window_lookback_s
 
     # -- Session dispatch entry points ------------------------------------
@@ -243,6 +247,7 @@ class OnlineModeController:
             gemini_fn=self.gemini_fn,
             detect_barcodes_fn=self.detect_barcodes_fn,
             lookup_barcode_fn=self.lookup_barcode_fn,
+            search_text_fn=self.search_text_fn,
         )
 
         item_id = uuid.uuid4().hex
@@ -305,10 +310,24 @@ class OnlineModeController:
         # "learned_new_class" branch. A confident, unaided AUTO_ACCEPT
         # vision match needs neither -- the model was already sure, so
         # there's nothing new to learn from this particular scan.
+        # Vision training data is labeled by the BROAD category, not the
+        # exact-SKU class_name a barcode match now resolves to (see
+        # streaming/resolution_chain.py's barcode branch) -- onboarding a
+        # vision class per exact product ("Spicy Green Chili Flavored
+        # Kettle Style Potato Chips" as its own class with a handful of
+        # crops) would fragment training data the classifier could never
+        # usefully discriminate; core.barcode_lookup._simplify_category()
+        # exists specifically to keep this grouping broad. Non-barcode
+        # sources (a human confirming a CONFIRM/Gemini guess, or typing a
+        # bare name) have no separate category concept -- class_name IS
+        # the right label there, same as before this split.
         onboarded = False
         if frames and (chain_result.source == "barcode" or human_confirmed):
+            training_label = class_name
+            if chain_result.source == "barcode" and chain_result.barcode_product:
+                training_label = slugify(chain_result.barcode_product.get("category") or class_name)
             try:
-                onboard_frames(frames, class_name, weight_g)
+                onboard_frames(frames, training_label, weight_g)
                 onboarded = True
             except ValueError:
                 onboarded = False
@@ -349,6 +368,7 @@ class OnlineModeController:
             inventory_event_id=event_id,
             quantity_detail=quantity_detail,
             onboarded=onboarded,
+            trace=chain_result.trace,
         )
         session.results_feed.append(resolved)
         return resolved

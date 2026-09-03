@@ -11,6 +11,7 @@ python-multipart
 requests
 pyzbar
 rapidocr-onnxruntime
+open-clip-torch
 psutil
 google-genai
 google-auth

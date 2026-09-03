@@ -166,10 +166,61 @@ def test_online_session_start_and_barcode_resolved_item(ws_client):
         assert item["auto"] is True
         assert item["quantity"] == 1
 
+        # The trace is the human-readable "what did the backend actually
+        # do" log a live UI can render -- must actually name the barcode
+        # value, not just say "a barcode was found".
+        assert any("1111111111111" in step for step in item["trace"])
+
     events = store_mod.all_events()
     assert len(events) == 1
     assert events[0].barcode == "1111111111111"
     assert events[0].event_type == "check_in"
+
+
+def test_pending_item_trace_shows_ocr_text_and_gemini_request(ws_client, monkeypatch):
+    """End-to-end proof that the trace surfaces exactly what the user asked
+    for: what OCR read, and what was sent to Gemini (frame count, category
+    count, the OCR hint) -- not just the final outcome.
+
+    Uses monkeypatch (not a raw attribute assignment) for core.ocr_lookup
+    specifically because -- unlike core.barcode_lookup, which the ws_client
+    fixture reloads fresh every test -- ocr_lookup is never reloaded, so a
+    plain `ocr_mod.extract_text = ...` here would leak into every later
+    test in the same pytest process (this bit a first version of this
+    test: it broke tests/unit/test_ocr_lookup.py, which runs later in the
+    same session and never expected extract_text to already be replaced)."""
+    client, server_mod, bl_mod, gemini_fallback_mod, store_mod, _ = ws_client
+
+    monkeypatch.setattr(bl_mod, "detect_barcodes", lambda frame: [])  # no barcode on this item
+
+    import core.ocr_lookup as ocr_mod
+
+    monkeypatch.setattr(ocr_mod, "extract_text", lambda frame: ["MYSTERY BRAND", "NET WT 12 OZ"])
+
+    def gemini_stub(frames, category_list, weight_g=None, **kwargs):
+        return {"category": "mystery1", "specific_guess": "a mystery product", "confidence": "medium"}
+
+    monkeypatch.setattr(gemini_fallback_mod, "identify_item", gemini_stub)
+
+    with client.websocket_connect("/ws/scan") as ws:
+        ws.send_json({"type": "start", "mode": "online", "direction": "check_in", "station_id": "s1"})
+        ws.receive_json()
+
+        _send_frame(ws, _jpeg_b64(30), weight_g=None)
+        _send_frame(ws, _jpeg_b64(220), weight_g=None)
+        ws.send_json({"type": "flush"})
+
+        pending_msg = ws.receive_json()
+        assert pending_msg["type"] == "pending_tray_update"
+        tray = pending_msg["tray"]
+        assert tray and len(tray) == 1
+        trace = tray[0]["trace"]
+
+    joined = " | ".join(trace)
+    assert "MYSTERY BRAND" in joined
+    assert "NET WT 12 OZ" in joined
+    assert "Sending" in joined and "Gemini" in joined  # the "what was sent" step
+    assert "mystery1" in joined  # the "what Gemini said" step
 
 
 def test_online_second_item_frames_processed_while_first_pending(ws_client):
@@ -280,6 +331,42 @@ def test_online_reject_pending_drops_without_ledger_write(ws_client):
         assert update["tray"] == []
 
     assert store_mod.all_events() == []
+
+
+def test_scanner_disable_gemini_env_var_skips_gemini_even_when_it_would_succeed(ws_client, monkeypatch):
+    """SCANNER_DISABLE_GEMINI is a debug toggle for isolating whether a
+    problem is coming from Gemini specifically (it's the slowest, priciest
+    link in the chain) -- prove it actually short-circuits the call rather
+    than merely relying on the fixture's own "not configured" default by
+    stubbing identify_item to a call that WOULD succeed, then asserting the
+    item still lands needs_human (i.e. that stub was never reached)."""
+    client, server_mod, bl_mod, gemini_fallback_mod, store_mod, _ = ws_client
+    monkeypatch.setenv("SCANNER_DISABLE_GEMINI", "1")
+
+    called = []
+
+    def gemini_would_succeed(frames, category_list, weight_g=None, **kwargs):
+        called.append(True)
+        return {"category": "mystery1", "specific_guess": "should never be reached", "confidence": "high"}
+
+    monkeypatch.setattr(gemini_fallback_mod, "identify_item", gemini_would_succeed)
+
+    with client.websocket_connect("/ws/scan") as ws:
+        ws.send_json({"type": "start", "mode": "online", "direction": "check_in", "station_id": "s1"})
+        ws.receive_json()
+
+        _send_frame(ws, _jpeg_b64(30), weight_g=None)
+        _send_frame(ws, _jpeg_b64(220), weight_g=None)
+        ws.send_json({"type": "flush"})
+
+        pending_msg = ws.receive_json()
+        assert pending_msg["type"] == "pending_tray_update"
+        tray = pending_msg["tray"]
+        assert tray and len(tray) == 1
+        assert tray[0]["reason"] == "needs_human"
+        assert tray[0]["suggested_class_name"] is None
+
+    assert called == []  # the stub was never invoked
 
 
 def test_online_unknown_message_type_returns_error_not_crash(ws_client):

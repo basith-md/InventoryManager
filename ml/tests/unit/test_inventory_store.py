@@ -119,6 +119,28 @@ def test_all_events_filters_by_station_id(scratch_ml_root):
     assert len(all_ev) == 3
 
 
+def test_all_events_filters_by_class_name_and_event_type(scratch_ml_root):
+    store = _fresh_store()
+    from inventory.models import InventoryEvent
+
+    store.append_event(InventoryEvent(station_id="A", class_name="apples", event_type="check_in", quantity=1))
+    store.append_event(InventoryEvent(station_id="A", class_name="apples", event_type="check_out", quantity=1))
+    store.append_event(InventoryEvent(station_id="A", class_name="beans", event_type="check_in", quantity=1))
+
+    apple_events = store.all_events(class_name="apples")
+    assert len(apple_events) == 2
+    assert all(e.class_name == "apples" for e in apple_events)
+
+    check_ins = store.all_events(event_type="check_in")
+    assert len(check_ins) == 2
+    assert all(e.event_type == "check_in" for e in check_ins)
+
+    apple_check_ins = store.all_events(class_name="apples", event_type="check_in")
+    assert len(apple_check_ins) == 1
+    assert apple_check_ins[0].class_name == "apples"
+    assert apple_check_ins[0].event_type == "check_in"
+
+
 def test_all_events_most_recent_first(scratch_ml_root):
     store = _fresh_store()
     from inventory.models import InventoryEvent
@@ -164,6 +186,49 @@ def test_append_event_preserves_optional_fields(scratch_ml_root):
     assert stored.weight_g == 1234.5
     assert stored.source == "barcode_match"
     assert stored.confidence == 0.97
+
+
+def test_delete_events_before_removes_only_older_rows(scratch_ml_root):
+    store = _fresh_store()
+    from inventory.models import InventoryEvent
+
+    store.append_event(InventoryEvent(station_id="A", class_name="old_item", event_type="check_in", quantity=1, timestamp=1000.0))
+    store.append_event(InventoryEvent(station_id="A", class_name="old_item", event_type="check_in", quantity=2, timestamp=1500.0))
+    store.append_event(InventoryEvent(station_id="A", class_name="new_item", event_type="check_in", quantity=3, timestamp=2000.0))
+
+    deleted = store.delete_events_before(1800.0)
+
+    assert deleted == 2
+    remaining = store.all_events()
+    assert len(remaining) == 1
+    assert remaining[0].class_name == "new_item"
+    assert store.current_stock() == {"new_item": 3}
+
+
+def test_delete_events_before_with_no_matching_rows_deletes_nothing(scratch_ml_root):
+    store = _fresh_store()
+    from inventory.models import InventoryEvent
+
+    store.append_event(InventoryEvent(station_id="A", class_name="item", event_type="check_in", quantity=1, timestamp=5000.0))
+
+    deleted = store.delete_events_before(1000.0)
+
+    assert deleted == 0
+    assert len(store.all_events()) == 1
+
+
+def test_delete_events_before_exact_timestamp_is_exclusive(scratch_ml_root):
+    """Boundary check: cutoff itself is kept, only strictly-older rows go --
+    "before" should mean "<", not "<="."""
+    store = _fresh_store()
+    from inventory.models import InventoryEvent
+
+    store.append_event(InventoryEvent(station_id="A", class_name="item", event_type="check_in", quantity=1, timestamp=1000.0))
+
+    deleted = store.delete_events_before(1000.0)
+
+    assert deleted == 0
+    assert len(store.all_events()) == 1
 
 
 def test_schema_created_idempotently(scratch_ml_root):
